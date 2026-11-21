@@ -1,146 +1,190 @@
-// Palmera Heat - HUD and screens: bars, stars, clock, minimap, toasts,
-// dialogue, title / pause / game-over / complete overlays.
-(function (global) {
+// Palmera Heat - heads-up display.
+// Everything the player reads at a glance: health and stamina bars,
+// cash, wanted stars, the day clock, the current objective with its
+// distance, district toasts, a speedometer behind the wheel, and a
+// minimap that plots the player, the objective, police and the azure
+// GT. Menus (title, pause, game over, story complete) are drawn here
+// too, so main.js only has to pick a state and hand over the world.
+(function () {
   'use strict';
-  const U = global.PalmeraUtils;
-  const C = global.PalmeraConfig;
+  var U = globalThis.U;
+  var CFG = globalThis.CFG;
 
-  function bar(ctx, x, y, w, h, ratio, color, back) {
-    ctx.fillStyle = back || 'rgba(10,10,16,0.72)'; ctx.fillRect(x, y, w, h);
-    ctx.fillStyle = color; ctx.fillRect(x + 2, y + 2, Math.max(0, (w - 4) * U.clamp(ratio, 0, 1)), h - 4);
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h);
+  function bar(ctx, x, y, w, h, ratio, fill, back) {
+    ctx.fillStyle = back || 'rgba(0,0,0,0.55)';
+    ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y, w * U.clamp(ratio, 0, 1), h);
   }
 
-  function drawHUD(ctx, game) {
-    const W = global.innerWidth, H = global.innerHeight;
-    const p = game.player;
-    // Bottom-left vitals.
-    bar(ctx, 18, H - 56, 210, 16, p.health / C.player.maxHealth, p.health > 30 ? '#e8364f' : '#ff2020');
-    bar(ctx, 18, H - 34, 210, 10, p.stamina / C.player.maxStamina, '#31e0b0');
-    ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'left'; ctx.fillStyle = '#fff';
-    ctx.fillText(p.car ? 'DRIVING - ' + p.car.type.toUpperCase() : ('ON FOOT - ' + p.weapon.toUpperCase()), 18, H - 66);
-    // Speedometer while driving, so boosts and chases read at a glance.
-    if (p.car) {
-      const kmh = Math.round(Math.abs(p.car.speed) * 0.36 * 3.2);
-      ctx.font = 'bold 26px system-ui'; ctx.fillStyle = kmh > 110 ? '#ff7a29' : '#dfe8f2';
-      ctx.fillText(kmh + ' km/h', 18, H - 78);
-      bar(ctx, 18, H - 74, 120, 5, Math.abs(p.car.speed) / p.car.topSpeed, '#19b8e8');
+  function stars(ctx, x, y, count) {
+    for (var i = 0; i < 5; i++) {
+      ctx.font = '22px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = i < count ? '#ffd32a' : 'rgba(255,255,255,0.25)';
+      ctx.fillText('★', x + i * 24, y);
     }
-    // Top-left cash and clock.
-    ctx.font = 'bold 22px system-ui'; ctx.fillStyle = '#ffd76a';
-    ctx.fillText(U.formatCash(global.PalmeraSave.data.cash), 18, 34);
-    ctx.font = '15px system-ui'; ctx.fillStyle = '#dfe8f2';
-    ctx.fillText(U.formatClock(game.hour) + '  -  ' + game.city.districtAt(p.x, p.y), 18, 58);
-    if (global.PalmeraAudio.muted) ctx.fillText('MUTED (M)', 18, 80);
-    // Wanted stars top-centre.
-    ctx.font = '30px system-ui'; ctx.textAlign = 'center';
-    for (let i = 0; i < 5; i++) {
-      ctx.fillStyle = i < game.police.stars ? '#ffd76a' : 'rgba(255,255,255,0.22)';
-      ctx.fillText('★', W / 2 - 64 + i * 32, 40);
+  }
+
+  function drawMinimap(ctx, world, x, y, size) {
+    var W = CFG.WORLD;
+    ctx.save();
+    ctx.fillStyle = 'rgba(10,16,24,0.78)';
+    ctx.fillRect(x, y, size, size * 0.75);
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.strokeRect(x, y, size, size * 0.75);
+    function px(wx) { return x + (wx / W.width) * size; }
+    function py(wy) { return y + (wy / W.height) * size * 0.75; }
+    // Roads as a faint grid.
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    W.avenues.forEach(function (a) { ctx.beginPath(); ctx.moveTo(x, py(a)); ctx.lineTo(x + size, py(a)); ctx.stroke(); });
+    W.streets.forEach(function (s) { ctx.beginPath(); ctx.moveTo(px(s), y); ctx.lineTo(px(s), y + size * 0.75); ctx.stroke(); });
+    ctx.fillStyle = '#2e86a8';
+    ctx.fillRect(x, py(2280), size, size * 0.75 - (py(2280) - y));
+    // Objective pulses gold.
+    var target = world.runner.targetPoint();
+    if (target) {
+      var pulse = 3.4 + Math.sin(performance.now() * 0.008) * 1.2;
+      ctx.fillStyle = '#ffd32a';
+      ctx.beginPath(); ctx.arc(px(target.x), py(target.y), pulse, 0, Math.PI * 2); ctx.fill();
     }
-    // Objective top-right under the minimap.
-    const obj = game.runner.objective();
-    ctx.font = '14px system-ui'; ctx.textAlign = 'right'; ctx.fillStyle = '#fff';
-    const objText = obj.text.length > 52 ? obj.text.slice(0, 52) + '…' : obj.text;
-    ctx.fillText(objText, W - 18, 178);
-    if (obj.x) {
-      ctx.fillStyle = '#ffd76a';
-      ctx.fillText(Math.round(U.distance(p.x, p.y, obj.x, obj.y)) + ' m', W - 18, 198);
+    // Police blink blue/red, the azure GT glows cyan.
+    world.police.cars.forEach(function (car) {
+      if (car.dead) return;
+      ctx.fillStyle = Math.floor(performance.now() / 300) % 2 ? '#ff3b30' : '#2f7bff';
+      ctx.fillRect(px(car.x) - 2, py(car.y) - 2, 4, 4);
+    });
+    if (world.traffic.azure && !world.traffic.azure.occupied) {
+      ctx.fillStyle = CFG.AZURE;
+      ctx.fillRect(px(world.traffic.azure.x) - 2, py(world.traffic.azure.y) - 2, 4, 4);
     }
-    if (game.nearCar && !p.car) {
-      ctx.font = 'bold 16px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
-      ctx.fillText('Press E to enter ' + game.nearCar.type, W / 2, H - 90);
+    // Player arrow.
+    ctx.save();
+    ctx.translate(px(world.player.x), py(world.player.y));
+    ctx.rotate(world.player.angle);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.moveTo(6, 0); ctx.lineTo(-4, -4); ctx.lineTo(-4, 4); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function draw(ctx, world, view) {
+    var player = world.player;
+    var pad = 16;
+    // Health + stamina, bottom-left.
+    bar(ctx, pad, view.h - 46, 210, 15, player.health / CFG.PLAYER.maxHealth, player.health > 30 ? '#e84393' : '#ff3b30');
+    bar(ctx, pad, view.h - 24, 210, 8, player.stamina / CFG.PLAYER.maxStamina, '#4ecdc4');
+    ctx.fillStyle = '#fff'; ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'left';
+    ctx.fillText('HEALTH', pad, view.h - 52);
+    // Cash + clock + weapon, top-left.
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.fillStyle = '#7dff8a';
+    ctx.fillText(U.formatCash(player.cash), pad, 30);
+    ctx.font = '600 15px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fillText(U.formatClock(world.clockMinutes) + '  ·  ' + world.district, pad, 54);
+    ctx.fillText(player.weapon === 'pistol' ? 'PISTOL · ' + player.ammo : 'FISTS', pad, 76);
+    // Story progress and side-work tally sit quietly under the weapon
+    // line, so a glance answers "how far in am I?" without a menu.
+    var progressLine = world.runner.isComplete()
+      ? 'STORY COMPLETE'
+      : 'JOB ' + Math.min(world.runner.index + 1, world.runner.jobs.length) + ' OF ' + world.runner.jobs.length;
+    if (world.save.faresServed > 0) progressLine += '  ·  FARES ' + world.save.faresServed;
+    ctx.fillStyle = 'rgba(255,233,168,0.85)';
+    ctx.fillText(progressLine, pad, 98);
+    if (globalThis.SND.isMuted()) ctx.fillText('MUTED (M)', pad, 120);
+    // Wanted stars, top-right above the minimap.
+    stars(ctx, view.w - 16 - 120, 30, world.police.stars);
+    drawMinimap(ctx, world, view.w - 16 - 176, 44, 176);
+    // Objective banner, top-centre.
+    var objective = world.runner.objectiveText();
+    ctx.font = '600 16px system-ui, sans-serif';
+    var w = ctx.measureText(objective).width + 30;
+    ctx.fillStyle = 'rgba(8,10,16,0.62)';
+    ctx.fillRect(view.w / 2 - w / 2, 12, w, 30);
+    ctx.fillStyle = '#ffe9a8'; ctx.textAlign = 'center';
+    ctx.fillText(objective, view.w / 2, 33);
+    var target = world.runner.targetPoint();
+    if (target && !world.runner.dialogue) {
+      var d = Math.round(U.distance(player.x, player.y, target.x, target.y));
+      ctx.font = '600 13px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillText(d + ' m', view.w / 2, 58);
     }
-    if (game.runner.taxi === null && p.car && p.car.type === 'taxi') {
-      ctx.font = '13px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#ffd76a';
-      ctx.fillText('Taxi: press E at a standstill with no fare to find a passenger run', W / 2, H - 66);
+    // Speedometer while driving.
+    if (player.driving && player.car) {
+      ctx.textAlign = 'right';
+      ctx.font = 'bold 34px system-ui, sans-serif';
+      ctx.fillStyle = '#fff';
+      ctx.fillText(Math.round(Math.abs(player.car.speed) * 0.42) + '', view.w - 24, view.h - 44);
+      ctx.font = '600 12px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.fillText('KM/H · ' + player.car.label, view.w - 24, view.h - 26);
+      bar(ctx, view.w - 224, view.h - 20, 140, 7, player.car.health / 100, '#f2e14c');
     }
-    drawMinimap(ctx, game, W);
-    // Toasts.
+    // Interact hint.
+    if (world.hintText) {
+      ctx.textAlign = 'center';
+      ctx.font = '600 15px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(8,10,16,0.6)';
+      var hw = ctx.measureText(world.hintText).width + 26;
+      ctx.fillRect(view.w / 2 - hw / 2, view.h - 108, hw, 26);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(world.hintText, view.w / 2, view.h - 90);
+    }
+    // Toasts stack above the bottom edge.
     ctx.textAlign = 'center';
-    game.toasts.forEach(function (t, i) {
-      ctx.globalAlpha = Math.min(1, t.life);
-      ctx.font = 'bold 16px system-ui'; ctx.fillStyle = '#ffd76a';
-      ctx.fillText(t.text, W / 2, 92 + i * 24);
+    world.toasts.forEach(function (toast, i) {
+      ctx.font = '600 15px system-ui, sans-serif';
+      ctx.globalAlpha = U.clamp(toast.ttl, 0, 1);
+      ctx.fillStyle = '#ffe9a8';
+      ctx.fillText(toast.text, view.w / 2, view.h - 130 - i * 22);
       ctx.globalAlpha = 1;
     });
-    // District toast big centre fade.
-    if (game.districtToast > 0) {
-      ctx.globalAlpha = Math.min(1, game.districtToast);
-      ctx.font = 'bold 34px system-ui'; ctx.fillStyle = '#fff';
-      ctx.fillText(game.city.districtAt(p.x, p.y), W / 2, 140);
-      ctx.globalAlpha = 1;
+    // Dialogue box for Marisol's briefings.
+    if (world.runner.dialogue) {
+      var lines = world.runner.dialogue;
+      ctx.fillStyle = 'rgba(6,8,14,0.82)';
+      ctx.fillRect(view.w / 2 - 330, view.h - 190, 660, 74);
+      ctx.strokeStyle = '#19b6e6'; ctx.strokeRect(view.w / 2 - 330, view.h - 190, 660, 74);
+      ctx.textAlign = 'left';
+      lines.slice(0, 3).forEach(function (line, i) {
+        ctx.font = i === 0 ? 'bold 14px system-ui, sans-serif' : '13px system-ui, sans-serif';
+        ctx.fillStyle = i === 0 ? '#7fe7ff' : '#f2f2f2';
+        ctx.fillText(line[0] + ': ' + line[1], view.w / 2 - 314, view.h - 162 + i * 20);
+      });
     }
-    // Dialogue box.
-    if (game.runner.dialogueTimer > 0 && game.runner.dialogue) {
-      ctx.fillStyle = 'rgba(8,10,18,0.86)';
-      ctx.beginPath(); ctx.roundRect(W / 2 - 330, H - 168, 660, 62, 10); ctx.fill();
-      ctx.strokeStyle = '#e86aa8'; ctx.stroke();
-      ctx.font = '15px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#ffe9f6';
-      wrapText(ctx, game.runner.dialogue, W / 2, H - 138, 620, 19);
-    }
-    if (p.hurtFlash > 0.3) {
-      ctx.fillStyle = 'rgba(220,30,40,' + (p.hurtFlash * 0.16) + ')';
-      ctx.fillRect(0, 0, W, H);
+    // Low-health vignette.
+    if (player.health < 32 && !player.dead) {
+      var g = ctx.createRadialGradient(view.w / 2, view.h / 2, view.h * 0.3, view.w / 2, view.h / 2, view.h * 0.75);
+      g.addColorStop(0, 'rgba(180,0,0,0)');
+      g.addColorStop(1, 'rgba(180,0,0,' + (0.35 + Math.sin(performance.now() * 0.01) * 0.1) + ')');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, view.w, view.h);
     }
   }
 
-  function wrapText(ctx, text, x, y, maxW, lineH) {
-    const words = text.split(' '); let line = '', yy = y;
-    for (const word of words) {
-      const test = line ? line + ' ' + word : word;
-      if (ctx.measureText(test).width > maxW && line) { ctx.fillText(line, x, yy); line = word; yy += lineH; }
-      else line = test;
-    }
-    if (line) ctx.fillText(line, x, yy);
-  }
-
-  function drawMinimap(ctx, game, W) {
-    const size = 132, x = W - size - 16, y = 14;
-    const sx = size / C.world.width, sy = size / C.world.height;
-    ctx.fillStyle = 'rgba(10,14,22,0.82)'; ctx.fillRect(x, y, size, size);
-    ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.strokeRect(x, y, size, size);
-    ctx.fillStyle = '#c9a06a'; ctx.fillRect(x, y + C.beachY * sy, size, 6); // beach strip
-    ctx.fillStyle = '#ffd76a';
-    const obj = game.runner.objective();
-    if (obj.x) { ctx.beginPath(); ctx.arc(x + obj.x * sx, y + obj.y * sy, 4, 0, Math.PI * 2); ctx.fill(); }
-    ctx.fillStyle = '#3b82f6';
-    for (const c of game.police.cars) { ctx.fillRect(x + c.x * sx - 2, y + c.y * sy - 2, 4, 4); }
-    ctx.fillStyle = '#ff3b30';
-    for (const c of game.police.officers) { ctx.fillRect(x + c.x * sx - 1.5, y + c.y * sy - 1.5, 3, 3); }
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(x + game.player.x * sx, y + game.player.y * sy, 3.5, 0, Math.PI * 2); ctx.fill();
-  }
-
-  function overlay(ctx, game, title, subtitle, lines) {
-    const W = global.innerWidth, H = global.innerHeight;
-    ctx.fillStyle = 'rgba(6,6,16,0.78)'; ctx.fillRect(0, 0, W, H);
+  function drawMenu(ctx, view, title, subtitle, lines) {
+    ctx.fillStyle = 'rgba(5,6,12,0.72)';
+    ctx.fillRect(0, 0, view.w, view.h);
     ctx.textAlign = 'center';
-    ctx.save(); ctx.shadowColor = '#ff4fd8'; ctx.shadowBlur = 26;
-    ctx.font = 'bold 64px system-ui'; ctx.fillStyle = '#ff4fd8';
-    ctx.fillText(title, W / 2, H / 2 - 90); ctx.restore();
-    ctx.font = 'bold 20px system-ui'; ctx.fillStyle = '#19b8e8';
-    ctx.fillText(subtitle, W / 2, H / 2 - 54);
-    ctx.font = '16px system-ui'; ctx.fillStyle = '#e8ecf4';
-    lines.forEach(function (line, i) { ctx.fillText(line, W / 2, H / 2 - 8 + i * 25); });
+    ctx.save();
+    ctx.font = '900 64px system-ui, sans-serif';
+    ctx.shadowColor = '#ff5da2'; ctx.shadowBlur = 26;
+    ctx.fillStyle = '#ff5da2';
+    ctx.fillText(title, view.w / 2, view.h * 0.34);
+    ctx.shadowColor = '#19b6e6';
+    ctx.fillStyle = '#7fe7ff';
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.fillText(subtitle, view.w / 2, view.h * 0.34 + 40);
+    ctx.restore();
+    ctx.font = '16px system-ui, sans-serif';
+    ctx.fillStyle = '#f2f2f2';
+    lines.forEach(function (line, i) {
+      ctx.fillText(line, view.w / 2, view.h * 0.52 + i * 26);
+    });
   }
 
-  function drawScreen(ctx, game) {
-    if (game.state === 'title') {
-      overlay(ctx, game, 'PALMERA HEAT', 'a neon coastal crime story', [
-        'Enter - start', 'WASD / arrows - move & drive   Mouse - aim   Click - attack',
-        'E / F - enter or steal a car   Space - dodge roll   Shift - sprint / boost',
-        'Tab - fists / pistol   M - mute   P / Esc - pause',
-        'Take jobs from Marisol Vega at Club Sirena. Earn cash. Dodge the heat.'
-      ]);
-    } else if (game.state === 'paused') {
-      overlay(ctx, game, 'PAUSED', 'Palmera waits for no one - except now', ['P / Esc - resume', 'Cash: ' + U.formatCash(global.PalmeraSave.data.cash) + '   Jobs done: ' + global.PalmeraSave.data.jobsDone]);
-    } else if (game.state === 'gameover') {
-      overlay(ctx, game, 'WASTED', 'the Palmera night claims another', ['Enter - wake up at the hotel, cash kept', 'Jobs done: ' + global.PalmeraSave.data.jobsDone]);
-    } else if (game.state === 'complete') {
-      overlay(ctx, game, 'PALMERA IS YOURS', 'Marisol\'s chain is complete', ['Enter - keep free-roaming', 'Final cash: ' + U.formatCash(global.PalmeraSave.data.cash), 'Taxi fares and sunsets remain.']);
-    }
-  }
-
-  global.PalmeraHUD = { draw: drawHUD, drawScreen: drawScreen };
-})(typeof window !== 'undefined' ? window : globalThis);
+  globalThis.PalmeraHUD = { draw: draw, drawMenu: drawMenu, drawMinimap: drawMinimap };
+  globalThis.HUD = globalThis.PalmeraHUD;
+})();

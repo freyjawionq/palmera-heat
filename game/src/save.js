@@ -1,25 +1,58 @@
-// Palmera Heat - localStorage persistence for progress and cash.
-(function (global) {
+// Palmera Heat - localStorage persistence.
+// One small record holds the campaign: cash earned, jobs finished,
+// best clean-run times and lifetime takings. Saving is best-effort -
+// a private-mode browser that refuses storage must never break play.
+(function () {
   'use strict';
-  const KEY = 'palmera-heat-save-v1';
-  const SaveSys = {
-    data: { cash: 0, jobIndex: 0, jobsDone: 0, taxiFares: 0, bestCleanRun: 0 },
-    load: function () {
-      try {
-        const raw = global.localStorage.getItem(KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          for (const k in this.data) if (typeof parsed[k] === 'number') this.data[k] = parsed[k];
-        }
-      } catch (err) { /* storage unavailable: session-only play */ }
-      return this.data;
-    },
-    store: function () { try { global.localStorage.setItem(KEY, JSON.stringify(this.data)); } catch (err) {} },
-    reset: function () {
-      this.data = { cash: 0, jobIndex: 0, jobsDone: 0, taxiFares: 0, bestCleanRun: 0 };
-      try { global.localStorage.removeItem(KEY); } catch (err) {}
-    },
-    addCash: function (amount) { this.data.cash += Math.round(amount); this.store(); return this.data.cash; }
+
+  var KEY = 'palmera-heat-save-v1';
+
+  function defaults() {
+    return {
+      cash: 0,
+      jobsDone: [],
+      jobsCompleted: 0,
+      bestTimes: {},
+      lifetimeEarned: 0,
+      faresServed: 0,
+      storyComplete: false
+    };
+  }
+
+  function load() {
+    try {
+      var raw = window.localStorage.getItem(KEY);
+      if (!raw) return defaults();
+      var parsed = JSON.parse(raw);
+      var base = defaults();
+      for (var k in base) {
+        if (Object.prototype.hasOwnProperty.call(parsed, k)) base[k] = parsed[k];
+      }
+      return base;
+    } catch (err) {
+      return defaults();
+    }
+  }
+
+  function store(record) {
+    try {
+      window.localStorage.setItem(KEY, JSON.stringify(record));
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function wipe() {
+    try { window.localStorage.removeItem(KEY); } catch (err) { /* ignore */ }
+  }
+
+  globalThis.PalmeraSave = {
+    KEY: KEY,
+    defaults: defaults,
+    load: load,
+    store: store,
+    wipe: wipe
   };
-  global.PalmeraSave = SaveSys;
-})(typeof window !== 'undefined' ? window : globalThis);
+  globalThis.SAVE = globalThis.PalmeraSave;
+})();

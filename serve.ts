@@ -1,7 +1,9 @@
-// Palmera Heat - tiny static server for local play.
-// Serves the game/ folder only; anything outside it is a 404.
-import { readFile } from "node:fs/promises";
+// Palmera Heat - tiny local preview server.
+// Serves the static game/ folder so the game can be played from
+// http://localhost:8080/ instead of a file:// URL. No dependencies,
+// no caching tricks, no routes beyond the files on disk.
 import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 
 const gameDir = join(new URL(".", import.meta.url).pathname, "game");
@@ -12,6 +14,7 @@ const MIME: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".css": "text/css; charset=utf-8",
 };
@@ -19,18 +22,22 @@ const MIME: Record<string, string> = {
 const server = createServer(async (req, res) => {
   try {
     const urlPath = decodeURIComponent((req.url || "/").split("?")[0]);
-    const rel = normalize(urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, ""));
-    if (rel.startsWith("..")) throw new Error("outside root");
-    const filePath = join(gameDir, rel);
-    const data = await readFile(filePath);
-    res.writeHead(200, { "Content-Type": MIME[extname(filePath)] || "application/octet-stream" });
-    res.end(data);
+    const relative = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
+    const filePath = normalize(join(gameDir, relative));
+    if (!filePath.startsWith(gameDir)) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden");
+      return;
+    }
+    const body = await readFile(filePath);
+    res.writeHead(200, { "Content-Type": MIME[extname(filePath).toLowerCase()] || "application/octet-stream" });
+    res.end(body);
   } catch {
     res.writeHead(404, { "Content-Type": "text/plain" });
-    res.end("404 - not found in Palmera");
+    res.end("Not found");
   }
 });
 
 server.listen(port, () => {
-  console.log("Palmera Heat serving on http://127.0.0.1:" + port);
+  console.log(`Palmera Heat preview at http://localhost:${port}/`);
 });

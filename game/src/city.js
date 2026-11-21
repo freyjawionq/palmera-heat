@@ -1,237 +1,305 @@
-// Palmera Heat - the neon coastal city: grid, buildings, beach, props.
-// Landmark door positions are chosen so the streets line up with them:
-// the showroom door sits just north of the 1300 street, the warehouse
-// door just south of it, which keeps staged driving shots on tarmac.
-(function (global) {
+// Palmera Heat - the city of Palmera.
+// A neon coastal grid: five east-west avenues, six north-south streets,
+// city blocks filled with varied rooftops, a boardwalk and beach along
+// the southern shore, and a set of named landmarks whose front doors
+// sit on real streets (missions, fares and staged scenes all navigate
+// by those doors). Palmera Boulevard, the avenue at y=680, is the neon
+// strip: the Azure Motors showroom fronts it from the north side and
+// the old freight warehouse fronts it from the south, which is why
+// both of their doors resolve to the same cruising lane.
+(function () {
   'use strict';
-  const U = global.PalmeraUtils;
-  const C = global.PalmeraConfig;
+  var U = globalThis.U;
+  var CFG = globalThis.CFG;
 
-  function buildCity() {
-    const landmarks = {
-      showroom: { name: 'Azure Motors Showroom', x: 1380, y: 1080, w: 280, h: 187, color: '#123a5e', neon: '#19b8e8', door: { x: 1520, y: 1267 } },
-      warehouse: { name: 'Portside Warehouse', x: 2180, y: 1484, w: 340, h: 220, color: '#3d3230', neon: '#ff7a29', door: { x: 2350, y: 1484 } },
-      hotel: { name: 'Palmera Grand Hotel', x: 380, y: 880, w: 240, h: 260, color: '#4a2a52', neon: '#e86aa8', door: { x: 500, y: 1140 } },
-      diner: { name: 'Neon Palms Diner', x: 980, y: 380, w: 220, h: 200, color: '#5e2a2a', neon: '#f2b21b', door: { x: 1090, y: 580 } },
-      policeStation: { name: 'Palmera PD', x: 2780, y: 880, w: 260, h: 240, color: '#24304a', neon: '#7ab8ff', door: { x: 2910, y: 1120 } },
-      marina: { name: 'Marina Club', x: 2780, y: 1880, w: 280, h: 200, color: '#1d4a44', neon: '#31e0b0', door: { x: 2920, y: 2080 } },
-      club: { name: 'Club Sirena', x: 380, y: 1480, w: 240, h: 220, color: '#38184a', neon: '#c44dff', door: { x: 500, y: 1700 } },
-      boardwalk: { name: 'Palmera Boardwalk', x: 1200, y: 2310, w: 700, h: 70, color: '#8a5a2b', neon: '#ffd76a', door: { x: 1550, y: 2345 } }
-    };
+  var ROOF_COLORS = ['#8a5a44', '#6e4a5e', '#4a5e78', '#7a6a4a', '#5e4a6e', '#44605a', '#94502e', '#3e4a3d', '#71563f', '#54486e'];
+  var NEON_TEXTS = ['PALMERA', 'HOTEL SOL', 'CLUB VICE', 'DINER 24H', 'AZURE MOTORS', 'NOCHE', 'MARINA', 'CASA SOL', 'RADIO 98', 'TACOS', 'HOTEL MAR', 'CINE LUZ'];
 
-    const buildings = [];
-    const palette = ['#2c3550', '#3a2c4e', '#24384a', '#4e3428', '#2e4a3a', '#503a56', '#37415e', '#5e4632'];
-    const neonPalette = ['#ff4fd8', '#19b8e8', '#ffd76a', '#31e0b0', '#ff7a29', '#c44dff', '#7ab8ff'];
-    let seed = 1234567;
-    function seeded() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
-
-    for (let bx = 0; bx < C.avenues.length - 1; bx++) {
-      for (let by = 0; by < C.streets.length - 1; by++) {
-        const x0 = C.avenues[bx] + C.roadWidth / 2 + 18;
-        const x1 = C.avenues[bx + 1] - C.roadWidth / 2 - 18;
-        const y0 = C.streets[by] + C.roadWidth / 2 + 18;
-        const y1 = C.streets[by + 1] - C.roadWidth / 2 - 18;
-        const cols = 2, rows = 2;
-        for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
-          const w = (x1 - x0) / cols - 22, h = (y1 - y0) / rows - 22;
-          const x = x0 + i * ((x1 - x0) / cols) + 11;
-          const y = y0 + j * ((y1 - y0) / rows) + 11;
-          // Skip plots that a landmark already owns.
-          let clash = false;
-          for (const key in landmarks) {
-            const L = landmarks[key];
-            if (x < L.x + L.w + 30 && x + w > L.x - 30 && y < L.y + L.h + 30 && y + h > L.y - 30) clash = true;
-          }
-          if (clash) continue;
-          buildings.push({
-            x: x, y: y, w: w, h: h,
-            color: palette[Math.floor(seeded() * palette.length)],
-            neon: neonPalette[Math.floor(seeded() * neonPalette.length)],
-            floors: 2 + Math.floor(seeded() * 5),
-            sign: seeded() > 0.55
-          });
-        }
-      }
-    }
-    // Landmark footprints join the solid list so cars and people collide.
-    for (const key in landmarks) {
-      const L = landmarks[key];
-      if (key !== 'boardwalk') buildings.push({ x: L.x, y: L.y, w: L.w, h: L.h, color: L.color, neon: L.neon, floors: 3, sign: true, landmark: key });
-    }
-
-    const palms = [];
-    for (let i = 0; i < 90; i++) {
-      const onBeach = i > 55;
-      palms.push({
-        x: onBeach ? 120 + seeded() * 3360 : U.choice(C.avenues) + (seeded() > 0.5 ? 78 : -78),
-        y: onBeach ? C.boardwalkY + seeded() * 55 : 140 + seeded() * 2100,
-        sway: seeded() * Math.PI * 2
-      });
-    }
-    const props = [];
-    const propKinds = ['crate', 'bench', 'hydrant', 'umbrella', 'barrel'];
-    for (let i = 0; i < 70; i++) {
-      props.push({
-        kind: propKinds[i % propKinds.length],
-        x: 140 + seeded() * 3300,
-        y: i > 45 ? C.boardwalkY + seeded() * 60 : 160 + seeded() * 2050,
-        r: 10
-      });
-    }
-    // Keep props off the middle of roads roughly by nudging x to a kerb.
-    props.forEach(function (p) {
-      for (const a of C.avenues) if (Math.abs(p.x - a) < 40) p.x = a + 72;
-    });
-
-    const districts = [
-      { name: 'Azure Row', x: 1500, y: 1300 }, { name: 'Old Port', x: 2400, y: 1600 },
-      { name: 'Grand Palms', x: 500, y: 1000 }, { name: 'Neon Mile', x: 1000, y: 500 },
-      { name: 'Marina District', x: 2900, y: 1950 }, { name: 'The Boardwalk', x: 1550, y: 2345 },
-      { name: 'Sirena Quarter', x: 500, y: 1600 }, { name: 'North Palmera', x: 2900, y: 500 }
+  function buildLandmarks() {
+    var list = [
+      { id: 'showroom', name: 'Azure Motors Showroom', x: 872, y: 492, w: 256, h: 142, color: '#2b6f8e', neon: 'AZURE MOTORS', door: { x: 1000, y: 647 } },
+      { id: 'warehouse', name: 'Old Freight Warehouse', x: 1476, y: 864, w: 264, h: 176, color: '#5e4632', neon: '', door: { x: 1600, y: 864 } },
+      { id: 'hotel', name: 'Hotel Sol', x: 372, y: 330, w: 220, h: 130, color: '#8e6a2b', neon: 'HOTEL SOL', door: { x: 482, y: 473 } },
+      { id: 'club', name: 'Club Vice', x: 1372, y: 330, w: 220, h: 130, color: '#6e2b5e', neon: 'CLUB VICE', door: { x: 1482, y: 473 } },
+      { id: 'diner', name: 'Starlight Diner', x: 872, y: 1212, w: 210, h: 124, color: '#8e3b2b', neon: 'DINER 24H', door: { x: 977, y: 1209 } },
+      { id: 'garage', name: 'Palmera Garage', x: 1972, y: 1212, w: 230, h: 140, color: '#4a5e4a', neon: '', door: { x: 2087, y: 1209 } },
+      { id: 'bank', name: 'Banco Palmera', x: 372, y: 1652, w: 230, h: 140, color: '#5e5e6e', neon: 'BANCO', door: { x: 487, y: 1649 } },
+      { id: 'marina', name: 'Marina Office', x: 1972, y: 1652, w: 230, h: 132, color: '#2b5e6e', neon: 'MARINA', door: { x: 2087, y: 1649 } }
     ];
-
-    return {
-      landmarks: landmarks, buildings: buildings, palms: palms, props: props,
-      districts: districts, width: C.world.width, height: C.world.height,
-      districtAt: function (x, y) {
-        let best = districts[0], bestD = Infinity;
-        for (const d of districts) { const dd = U.distance(x, y, d.x, d.y); if (dd < bestD) { bestD = dd; best = d; } }
-        return best.name;
-      },
-      isOnRoad: function (x, y) {
-        const half = C.roadWidth / 2;
-        for (const a of C.avenues) if (Math.abs(x - a) <= half) return true;
-        for (const s of C.streets) if (Math.abs(y - s) <= half) return true;
-        return false;
-      },
-      collideBuildings: function (x, y, r) {
-        for (const b of buildings) {
-          if (x + r > b.x && x - r < b.x + b.w && y + r > b.y && y - r < b.y + b.h) return b;
-        }
-        return null;
-      }
-    };
+    var byId = {};
+    list.forEach(function (lm) { byId[lm.id] = lm; });
+    return { list: list, byId: byId };
   }
 
-  function drawCity(ctx, cam, city, hour, time) {
-    const W = global.innerWidth, H = global.innerHeight;
-    const x0 = cam.x - 60, y0 = cam.y - 60, x1 = cam.x + W + 60, y1 = cam.y + H + 60;
-    const night = hour < 6 || hour > 18.2;
-    const dusk = hour >= 17.2 && hour <= 20.2;
-
-    // Ground: block pavement, then beach sand at the south edge.
-    ctx.fillStyle = dusk ? '#4a4453' : (night ? '#232733' : '#6f7a72');
-    ctx.fillRect(cam.x, cam.y, W, H);
-    ctx.fillStyle = dusk ? '#c9a06a' : (night ? '#6b5836' : '#e8cf92');
-    ctx.fillRect(x0, C.beachY, x1 - x0, C.world.height - C.beachY);
-    // Sea shimmer below the sand.
-    ctx.fillStyle = night || dusk ? '#123a5e' : '#2a9fd8';
-    ctx.fillRect(x0, C.world.height - 60, x1 - x0, 60);
-    ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    for (let i = 0; i < 14; i++) {
-      const wx = x0 + ((i * 271 + Math.sin(time * 1.4 + i) * 22) % (W + 120));
-      ctx.fillRect(wx, C.world.height - 48 + (i % 3) * 14, 46, 3);
+  function buildBlocks(rng, landmarks) {
+    var blocks = [];
+    var W = CFG.WORLD;
+    var xs = [-40].concat(W.streets, [W.width + 40]);
+    var ys = [-40].concat(W.avenues, [W.boardwalkY]);
+    for (var row = 0; row < ys.length - 1; row++) {
+      for (var col = 0; col < xs.length - 1; col++) {
+        var x0 = xs[col] + W.roadHalf + 14;
+        var x1 = xs[col + 1] - W.roadHalf - 14;
+        var y0 = ys[row] + W.roadHalf + 14;
+        var y1 = ys[row + 1] - W.roadHalf - 14;
+        if (x1 - x0 < 90 || y1 - y0 < 80) continue;
+        // Landmark plots keep their own footprint; skip filler there.
+        var cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+        var onLandmark = landmarks.list.some(function (lm) {
+          return cx > lm.x - 60 && cx < lm.x + lm.w + 60 && cy > lm.y - 60 && cy < lm.y + lm.h + 60;
+        });
+        if (onLandmark) continue;
+        var split = rng() > 0.45 && (x1 - x0) > 300;
+        var spans = split ? [[x0, x0 + (x1 - x0) * 0.48], [x0 + (x1 - x0) * 0.54, x1]] : [[x0, x1]];
+        spans.forEach(function (span, i) {
+          blocks.push({
+            x: span[0], y: y0, w: span[1] - span[0], h: y1 - y0,
+            color: U.pick(rng, ROOF_COLORS),
+            neon: rng() > 0.62 ? U.pick(rng, NEON_TEXTS) : '',
+            neonColor: U.pick(rng, ['#ff5da2', '#19b6e6', '#f2e14c', '#7dff8a', '#ff8c42']),
+            floors: U.randInt(rng, 2, 9),
+            seed: rng() * 1000
+          });
+        });
+      }
     }
-    // Boardwalk planks.
-    ctx.fillStyle = '#8a5a2b';
-    ctx.fillRect(x0, C.boardwalkY, x1 - x0, 70);
-    ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 2;
-    for (let x = Math.floor(x0 / 44) * 44; x < x1; x += 44) { ctx.beginPath(); ctx.moveTo(x, C.boardwalkY); ctx.lineTo(x, C.boardwalkY + 70); ctx.stroke(); }
+    landmarks.list.forEach(function (lm) {
+      blocks.push({ x: lm.x, y: lm.y, w: lm.w, h: lm.h, color: lm.color, neon: lm.neon, neonColor: '#19b6e6', floors: 3, seed: lm.x, landmark: lm.id });
+    });
+    return blocks;
+  }
 
+  function buildProps(rng) {
+    var props = [];
+    var W = CFG.WORLD;
+    // Palms shade the boulevard and the boardwalk.
+    for (var x = 120; x < W.width; x += 170) {
+      props.push({ kind: 'palm', x: x + U.randRange(rng, -18, 18), y: 612 + U.randRange(rng, -6, 6) });
+      props.push({ kind: 'palm', x: x + 60, y: W.boardwalkY - 14 });
+    }
+    for (var bx = 200; bx < W.width; bx += 320) {
+      props.push({ kind: 'bench', x: bx, y: W.boardwalkY + 22 });
+      props.push({ kind: 'umbrella', x: bx + 130, y: 2210 + U.randRange(rng, 0, 40), color: U.pick(rng, CFG.CAR_COLORS) });
+    }
+    for (var c = 0; c < 14; c++) {
+      props.push({ kind: 'crate', x: 1440 + U.randRange(rng, 0, 340), y: 1060 + U.randRange(rng, 0, 60) });
+    }
+    W.streets.forEach(function (sx) {
+      W.avenues.forEach(function (ay) {
+        props.push({ kind: 'hydrant', x: sx + W.roadHalf + 10, y: ay + W.roadHalf + 10 });
+        props.push({ kind: 'lamp', x: sx - W.roadHalf - 8, y: ay - W.roadHalf - 8 });
+        props.push({ kind: 'lamp', x: sx + W.roadHalf + 8, y: ay + W.roadHalf + 8 });
+      });
+    });
+    // Lifeguard stands watch over the swimming shore.
+    for (var lg = 500; lg < W.width; lg += 640) {
+      props.push({ kind: 'lifeguard', x: lg, y: 2246 });
+    }
+    props.push({ kind: 'billboard', x: 420, y: 560, text: 'AZURE GT - FEEL THE HEAT' });
+    props.push({ kind: 'billboard', x: 2300, y: 560, text: 'VISIT PALMERA BEACH' });
+    props.push({ kind: 'billboard', x: 900, y: 1000, text: 'CLUB VICE - OPEN ALL NIGHT' });
+    return props;
+  }
+
+  function create(seed) {
+    var rng = U.mulberry32(seed || 1986);
+    var landmarks = buildLandmarks();
+    var blocks = buildBlocks(rng, landmarks);
+    var city = {
+      width: CFG.WORLD.width,
+      height: CFG.WORLD.height,
+      landmarks: landmarks.byId,
+      landmarkList: landmarks.list,
+      blocks: blocks,
+      props: buildProps(rng),
+      avenues: CFG.WORLD.avenues,
+      streets: CFG.WORLD.streets,
+
+      isRoad: function (x, y) {
+        var half = CFG.WORLD.roadHalf;
+        if (CFG.WORLD.avenues.some(function (a) { return Math.abs(y - a) <= half; })) return true;
+        if (CFG.WORLD.streets.some(function (s) { return Math.abs(x - s) <= half; })) return true;
+        return y >= CFG.WORLD.boardwalkY - 6 && y <= CFG.WORLD.boardwalkY + 60;
+      },
+      districtAt: function (x, y) {
+        for (var i = 0; i < CFG.DISTRICTS.length; i++) {
+          var d = CFG.DISTRICTS[i];
+          if (x >= d.x && x < d.x + d.w && y >= d.y && y < d.y + d.h) return d.name;
+        }
+        return 'Palmera';
+      },
+      // Push a circle out of every building it overlaps; returns the
+      // corrected position so callers stay simple.
+      resolveCircle: function (x, y, r) {
+        for (var i = 0; i < blocks.length; i++) {
+          var b = blocks[i];
+          if (x + r < b.x || x - r > b.x + b.w || y + r < b.y || y - r > b.y + b.h) continue;
+          var nx = U.clamp(x, b.x, b.x + b.w);
+          var ny = U.clamp(y, b.y, b.y + b.h);
+          var dx = x - nx, dy = y - ny;
+          var d2 = dx * dx + dy * dy;
+          if (d2 > 0.0001) {
+            var d = Math.sqrt(d2);
+            x = nx + (dx / d) * r;
+            y = ny + (dy / d) * r;
+          } else {
+            // Centre inside the rect: exit through the nearest face.
+            var left = x - b.x, right = b.x + b.w - x, top = y - b.y, bot = b.y + b.h - y;
+            var min = Math.min(left, right, top, bot);
+            if (min === left) x = b.x - r; else if (min === right) x = b.x + b.w + r;
+            else if (min === top) y = b.y - r; else y = b.y + b.h + r;
+          }
+        }
+        return { x: U.clamp(x, r, this.width - r), y: U.clamp(y, r, this.height - r) };
+      },
+      draw: drawCity
+    };
+    return city;
+  }
+
+  function drawCity(ctx, cam, view, darkness, time) {
+    var W = CFG.WORLD;
+    var x0 = cam.x - view.w / 2 - 80, x1 = cam.x + view.w / 2 + 80;
+    var y0 = cam.y - view.h / 2 - 80, y1 = cam.y + view.h / 2 + 80;
+    // Base ground: sun-bleached pavement blocks.
+    ctx.fillStyle = '#9c8f7a';
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
     // Roads.
-    ctx.fillStyle = night ? '#1a1c22' : '#33363d';
-    for (const a of C.avenues) ctx.fillRect(a - C.roadWidth / 2, y0, C.roadWidth, y1 - y0);
-    for (const s of C.streets) ctx.fillRect(x0, s - C.roadWidth / 2, x1 - x0, C.roadWidth);
-    // Centre dashes.
-    ctx.fillStyle = 'rgba(255,214,106,0.75)';
-    for (const a of C.avenues) for (let y = Math.floor(y0 / 54) * 54; y < y1; y += 54) ctx.fillRect(a - 2, y, 4, 28);
-    for (const s of C.streets) for (let x = Math.floor(x0 / 54) * 54; x < x1; x += 54) ctx.fillRect(x, s - 2, 28, 4);
-    // Crosswalks at intersections.
-    ctx.fillStyle = 'rgba(240,240,240,0.5)';
-    for (const a of C.avenues) for (const s of C.streets) {
-      for (let i = -2; i <= 2; i++) {
-        ctx.fillRect(a - 46, s + i * 18 - 5, 20, 10);
-        ctx.fillRect(a + 26, s + i * 18 - 5, 20, 10);
-      }
+    ctx.fillStyle = '#33363d';
+    W.avenues.forEach(function (a) { ctx.fillRect(x0, a - W.roadHalf, x1 - x0, W.roadHalf * 2); });
+    W.streets.forEach(function (s) { ctx.fillRect(s - W.roadHalf, y0, W.roadHalf * 2, y1 - y0); });
+    // Lane dashes.
+    ctx.strokeStyle = 'rgba(242,225,140,0.55)';
+    ctx.lineWidth = 3; ctx.setLineDash([26, 22]);
+    W.avenues.forEach(function (a) { ctx.beginPath(); ctx.moveTo(x0, a); ctx.lineTo(x1, a); ctx.stroke(); });
+    W.streets.forEach(function (s) { ctx.beginPath(); ctx.moveTo(s, y0); ctx.lineTo(s, y1); ctx.stroke(); });
+    ctx.setLineDash([]);
+    // Crosswalks at every junction.
+    ctx.fillStyle = 'rgba(240,240,235,0.5)';
+    W.streets.forEach(function (s) {
+      W.avenues.forEach(function (a) {
+        if (s < x0 - 80 || s > x1 + 80 || a < y0 - 80 || a > y1 + 80) return;
+        for (var i = -3; i <= 3; i++) {
+          ctx.fillRect(s - 34, a + i * 13 - 4, 68, 7);
+          ctx.fillRect(s + i * 13 - 4, a - 34, 7, 68);
+        }
+      });
+    });
+    // Boardwalk, sand and animated surf along the south shore.
+    ctx.fillStyle = '#b08954';
+    ctx.fillRect(x0, W.boardwalkY, x1 - x0, 60);
+    ctx.strokeStyle = 'rgba(90,60,30,0.5)'; ctx.lineWidth = 2;
+    for (var bx = Math.floor(x0 / 44) * 44; bx < x1; bx += 44) { ctx.beginPath(); ctx.moveTo(bx, W.boardwalkY); ctx.lineTo(bx, W.boardwalkY + 60); ctx.stroke(); }
+    ctx.fillStyle = '#e6cf9a';
+    ctx.fillRect(x0, W.beachY, x1 - x0, 140);
+    ctx.fillStyle = '#2e86a8';
+    ctx.fillRect(x0, 2280, x1 - x0, W.height - 2280);
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (var wx = x0; wx <= x1; wx += 26) {
+      var wy = 2284 + Math.sin(wx * 0.02 + time * 1.6) * 5;
+      if (wx === x0) ctx.moveTo(wx, wy); else ctx.lineTo(wx, wy);
     }
+    ctx.stroke();
+    drawBlocks(ctx, this, x0, y0, x1, y1, darkness);
+    drawProps(ctx, this, x0, y0, x1, y1, darkness, time);
+  }
 
-    // Buildings with lit windows and neon signs after dark.
-    for (const b of city.buildings) {
-      if (b.x + b.w < x0 || b.x > x1 || b.y + b.h < y0 || b.y > y1) continue;
-      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(b.x + 6, b.y + 8, b.w, b.h);
-      ctx.fillStyle = b.color; ctx.fillRect(b.x, b.y, b.w, b.h);
-      ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 2; ctx.strokeRect(b.x, b.y, b.w, b.h);
-      const lit = night || dusk;
-      ctx.fillStyle = lit ? 'rgba(255,214,120,0.85)' : 'rgba(190,220,240,0.5)';
-      const cols = Math.max(2, Math.floor(b.w / 34)), rows = Math.max(2, Math.floor(b.h / 34));
-      for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
-        if ((i * 7 + j * 13 + b.floors) % 3 === 0) continue;
-        ctx.fillRect(b.x + 10 + i * 32, b.y + 10 + j * 32, 15, 11);
+  function drawBlocks(ctx, city, x0, y0, x1, y1, darkness) {
+    city.blocks.forEach(function (b) {
+      if (b.x + b.w < x0 || b.x > x1 || b.y + b.h < y0 || b.y > y1) return;
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.fillRect(b.x + 7, b.y + 9, b.w, b.h);
+      ctx.fillStyle = b.color;
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 2;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      // Rooftop clutter: vents and a water tank, seeded per building.
+      var rng = U.mulberry32(Math.floor(b.seed) + 7);
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      for (var i = 0; i < 3; i++) {
+        ctx.fillRect(b.x + 12 + rng() * Math.max(10, b.w - 50), b.y + 12 + rng() * Math.max(10, b.h - 50), 22, 14);
       }
-      if (b.sign && lit) {
+      // Lit windows bloom as darkness falls.
+      if (darkness > 0.25) {
+        ctx.fillStyle = 'rgba(255,214,120,' + (0.25 + darkness * 0.5) + ')';
+        for (var wy = b.y + 14; wy < b.y + b.h - 12; wy += 22) {
+          for (var wx = b.x + 14; wx < b.x + b.w - 12; wx += 26) {
+            if (rng() > 0.45) ctx.fillRect(wx, wy, 9, 11);
+          }
+        }
+      }
+      if (b.neon && darkness > 0.15) {
         ctx.save();
-        ctx.shadowColor = b.neon; ctx.shadowBlur = 18;
-        ctx.fillStyle = b.neon; ctx.fillRect(b.x + 8, b.y + 6, Math.min(90, b.w - 16), 7);
+        ctx.font = 'bold 17px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.shadowColor = b.neonColor;
+        ctx.shadowBlur = 16;
+        ctx.fillStyle = b.neonColor;
+        ctx.fillText(b.neon, b.x + b.w / 2, b.y + b.h + 20);
         ctx.restore();
       }
-    }
-    // Landmark name boards.
-    ctx.font = 'bold 15px system-ui, sans-serif'; ctx.textAlign = 'center';
-    for (const key in city.landmarks) {
-      const L = city.landmarks[key];
-      if (L.x + L.w < x0 || L.x > x1 || L.y + L.h < y0 || L.y > y1) continue;
-      ctx.save(); ctx.shadowColor = L.neon; ctx.shadowBlur = night || dusk ? 16 : 0;
-      ctx.fillStyle = L.neon; ctx.fillText(L.name, L.x + L.w / 2, L.y - 10); ctx.restore();
-      ctx.fillStyle = '#ffd76a'; ctx.fillRect(L.door.x - 5, L.door.y - 5, 10, 10);
-    }
-
-    // Streetlights: warm pools of light along every road after dark.
-    if (night || dusk) {
-      ctx.fillStyle = 'rgba(255,196,92,0.16)';
-      for (const a of C.avenues) for (let y = Math.floor(y0 / 220) * 220; y < y1; y += 220) {
-        ctx.beginPath(); ctx.arc(a - C.roadWidth / 2 - 8, y, 26, 0, Math.PI * 2); ctx.fill();
-        ctx.beginPath(); ctx.arc(a + C.roadWidth / 2 + 8, y + 110, 26, 0, Math.PI * 2); ctx.fill();
-      }
-      ctx.fillStyle = '#ffc45c';
-      for (const a of C.avenues) for (let y = Math.floor(y0 / 220) * 220; y < y1; y += 220) {
-        ctx.fillRect(a - C.roadWidth / 2 - 10, y - 2, 4, 4);
-        ctx.fillRect(a + C.roadWidth / 2 + 6, y + 108, 4, 4);
-      }
-    }
-
-    // Billboards.
-    ctx.fillStyle = '#10131c';
-    const boards = [[620, 620], [1820, 620], [2420, 1080], [620, 1980], [3020, 1520]];
-    for (const bp of boards) {
-      ctx.fillRect(bp[0], bp[1], 150, 62);
-      ctx.save(); ctx.shadowColor = '#ff4fd8'; ctx.shadowBlur = 14;
-      ctx.fillStyle = '#ff4fd8'; ctx.font = 'bold 17px system-ui'; ctx.fillText('PALMERA', bp[0] + 75, bp[1] + 28);
-      ctx.fillStyle = '#19b8e8'; ctx.font = '12px system-ui'; ctx.fillText('HEAT IS ON', bp[0] + 75, bp[1] + 48); ctx.restore();
-    }
-
-    // Props.
-    for (const p of city.props) {
-      if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
-      if (p.kind === 'crate') { ctx.fillStyle = '#9a6a34'; ctx.fillRect(p.x - 10, p.y - 10, 20, 20); ctx.strokeStyle = '#5e3f1c'; ctx.strokeRect(p.x - 10, p.y - 10, 20, 20); }
-      else if (p.kind === 'bench') { ctx.fillStyle = '#5e4632'; ctx.fillRect(p.x - 15, p.y - 5, 30, 10); }
-      else if (p.kind === 'hydrant') { ctx.fillStyle = '#d8362e'; ctx.fillRect(p.x - 5, p.y - 8, 10, 16); }
-      else if (p.kind === 'umbrella') { ctx.fillStyle = '#e86aa8'; ctx.beginPath(); ctx.arc(p.x, p.y, 17, Math.PI, 0); ctx.fill(); ctx.fillStyle = '#ddd'; ctx.fillRect(p.x - 1, p.y, 2, 14); }
-      else { ctx.fillStyle = '#7a4a22'; ctx.beginPath(); ctx.arc(p.x, p.y, 9, 0, Math.PI * 2); ctx.fill(); }
-    }
-    // Palms: trunk plus swaying fronds.
-    for (const palm of city.palms) {
-      if (palm.x < x0 || palm.x > x1 || palm.y < y0 || palm.y > y1) continue;
-      ctx.strokeStyle = '#7a5a34'; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.moveTo(palm.x, palm.y); ctx.lineTo(palm.x + 5, palm.y - 20); ctx.stroke();
-      ctx.strokeStyle = night ? '#1f7a46' : '#2fae5f'; ctx.lineWidth = 3;
-      const sway = Math.sin(time * 1.6 + palm.sway) * 4;
-      for (let f = 0; f < 6; f++) {
-        const a = (f / 6) * Math.PI * 2 + sway * 0.03;
-        ctx.beginPath(); ctx.moveTo(palm.x + 5, palm.y - 20);
-        ctx.lineTo(palm.x + 5 + Math.cos(a) * 22, palm.y - 20 + Math.sin(a) * 12 - 4); ctx.stroke();
-      }
-    }
+    });
+    // Landmark doors get a warm porch light and a name plate.
+    city.landmarkList.forEach(function (lm) {
+      ctx.fillStyle = '#ffd76a';
+      ctx.beginPath(); ctx.arc(lm.door.x, lm.door.y, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.font = '600 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillText(lm.name, lm.door.x, lm.door.y + 20);
+    });
   }
 
-  global.PalmeraCity = { build: buildCity, draw: drawCity };
-})(typeof window !== 'undefined' ? window : globalThis);
+  function drawProps(ctx, city, x0, y0, x1, y1, darkness, time) {
+    city.props.forEach(function (p) {
+      if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) return;
+      if (p.kind === 'palm') {
+        ctx.strokeStyle = '#6e4f30'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + 4, p.y - 20); ctx.stroke();
+        ctx.strokeStyle = '#3f9e4d'; ctx.lineWidth = 3;
+        for (var i = 0; i < 6; i++) {
+          var a = (i / 6) * Math.PI * 2 + 0.4;
+          ctx.beginPath(); ctx.moveTo(p.x + 4, p.y - 20);
+          ctx.lineTo(p.x + 4 + Math.cos(a) * 17, p.y - 20 + Math.sin(a) * 8 - 3); ctx.stroke();
+        }
+      } else if (p.kind === 'crate') {
+        ctx.fillStyle = '#8a6a42'; ctx.fillRect(p.x - 9, p.y - 9, 18, 18);
+        ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.strokeRect(p.x - 9, p.y - 9, 18, 18);
+      } else if (p.kind === 'bench') {
+        ctx.fillStyle = '#5e4632'; ctx.fillRect(p.x - 14, p.y - 4, 28, 8);
+      } else if (p.kind === 'umbrella') {
+        ctx.fillStyle = p.color || '#e77fb1';
+        ctx.beginPath(); ctx.arc(p.x, p.y, 15, Math.PI, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#eee'; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x, p.y + 12); ctx.stroke();
+      } else if (p.kind === 'lifeguard') {
+        ctx.fillStyle = '#e8e3d8';
+        ctx.fillRect(p.x - 10, p.y - 16, 20, 14);
+        ctx.fillStyle = '#c33b4e';
+        ctx.fillRect(p.x - 10, p.y - 16, 20, 5);
+        ctx.strokeStyle = '#8a7a5e'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(p.x - 8, p.y - 2); ctx.lineTo(p.x - 12, p.y + 12);
+        ctx.moveTo(p.x + 8, p.y - 2); ctx.lineTo(p.x + 12, p.y + 12); ctx.stroke();
+      } else if (p.kind === 'hydrant') {
+        ctx.fillStyle = '#c33b4e'; ctx.fillRect(p.x - 4, p.y - 6, 8, 12);
+      } else if (p.kind === 'lamp') {
+        ctx.fillStyle = '#22242a'; ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+        if (darkness > 0.2) {
+          var g = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 52);
+          g.addColorStop(0, 'rgba(255,220,140,0.5)');
+          g.addColorStop(1, 'rgba(255,220,140,0)');
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(p.x, p.y, 52, 0, Math.PI * 2); ctx.fill();
+        }
+      } else if (p.kind === 'billboard') {
+        ctx.fillStyle = '#20242c'; ctx.fillRect(p.x - 90, p.y - 20, 180, 40);
+        ctx.strokeStyle = '#19b6e6'; ctx.lineWidth = 2; ctx.strokeRect(p.x - 90, p.y - 20, 180, 40);
+        ctx.fillStyle = '#f5f2ea'; ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(p.text, p.x, p.y + 5);
+      }
+    });
+  }
+
+  globalThis.PalmeraCity = { create: create };
+  globalThis.CITY = globalThis.PalmeraCity;
+})();

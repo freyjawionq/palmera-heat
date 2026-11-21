@@ -1,173 +1,224 @@
-// Palmera Heat - story runner: Marisol Vega's six-job chain, plus
-// repeatable taxi fares. Each job is a small state machine of stages:
-// go somewhere, do the thing, get paid, hear the next line of dialogue.
-(function (global) {
+// Palmera Heat - story jobs and taxi fares.
+// Fixer Marisol Vega runs a six-job chain out of the Neon Strip:
+// a delivery, a theft, an escort, a getaway, a showdown and a finale,
+// each introduced with a short dialogue exchange and paid in cash,
+// with a bonus for finishing inside the clean-run par time. Between
+// story beats, any taxi can be worked for fares: pick a passenger up,
+// drop them at their door, get paid by distance. The runner object
+// exposed here is the same one the game loop and screenshots drive.
+(function () {
   'use strict';
-  const U = global.PalmeraUtils;
-  const C = global.PalmeraConfig;
-  const Save = global.PalmeraSave;
+  var U = globalThis.U;
 
-  function createRunner(city) {
-    const L = city.landmarks;
-    const jobs = [
-      {
-        title: 'First Drop', reward: 220,
-        intro: 'Marisol: "Simple start, hotshot. Take this envelope to the Neon Palms Diner. No detours."',
-        stages: [
-          { text: 'Pick up the envelope at Club Sirena', x: L.club.door.x, y: L.club.door.y, radius: 46 },
-          { text: 'Deliver the envelope to the Neon Palms Diner', x: L.diner.door.x, y: L.diner.door.y, radius: 46 }
-        ],
-        outro: 'Marisol: "Clean. The diner crew says you did not even sweat."'
-      },
-      {
-        title: 'Azure Acquisition', reward: 480, crime: true,
-        intro: 'Marisol: "There is an azure GT by my showroom with my name on it. Bring it to the warehouse."',
-        stages: [
-          { text: 'Steal the azure GT at Azure Motors', x: L.showroom.door.x, y: L.showroom.door.y, radius: 90, needAzure: true },
-          { text: 'Deliver the azure GT to the Portside Warehouse', x: L.warehouse.door.x, y: L.warehouse.door.y, radius: 70, needCar: true }
-        ],
-        outro: 'Marisol: "She is beautiful. And so is this payday."'
-      },
-      {
-        title: 'Escort the Singer', reward: 520,
-        intro: 'Marisol: "Our singer at the Marina Club needs a ride to the Grand Hotel. Keep her safe."',
-        stages: [
-          { text: 'Pick up the singer at the Marina Club', x: L.marina.door.x, y: L.marina.door.y, radius: 52 },
-          { text: 'Drive the singer to the Palmera Grand Hotel', x: L.hotel.door.x, y: L.hotel.door.y, radius: 60, needCar: true }
-        ],
-        outro: 'Marisol: "She tipped you in compliments. I will tip you in cash."'
-      },
-      {
-        title: 'Hot Getaway', reward: 700, crime: true,
-        intro: 'Marisol: "Warehouse crew grabbed something heavy. Get them out and lose the heat."',
-        stages: [
-          { text: 'Reach the Portside Warehouse', x: L.warehouse.door.x, y: L.warehouse.door.y, radius: 60 },
-          { text: 'Lose the police (reach zero stars)', x: 0, y: 0, radius: 0, needNoWanted: true },
-          { text: 'Return to Club Sirena', x: L.club.door.x, y: L.club.door.y, radius: 55 }
-        ],
-        outro: 'Marisol: "Gone like sea mist. The crew owes you one."'
-      },
-      {
-        title: 'Boardwalk Showdown', reward: 850, crime: true,
-        intro: 'Marisol: "Rival crew is muscling the boardwalk. Go remind them whose sand this is."',
-        stages: [
-          { text: 'Reach the boardwalk', x: L.boardwalk.door.x, y: L.boardwalk.door.y, radius: 70 },
-          { text: 'Win the boardwalk fight (drop 3 rivals)', x: L.boardwalk.door.x, y: L.boardwalk.door.y, radius: 120, needFights: 3 }
-        ],
-        outro: 'Marisol: "The boardwalk breathes again. So do I."'
-      },
-      {
-        title: 'Palmera Finale', reward: 1500,
-        intro: 'Marisol: "Last run. Hotel to PD is crawling - take the long neon road to the marina. Fast and clean."',
-        stages: [
-          { text: 'Start at the Palmera Grand Hotel', x: L.hotel.door.x, y: L.hotel.door.y, radius: 55 },
-          { text: 'Finish at the Marina Club - clean run pays a bonus', x: L.marina.door.x, y: L.marina.door.y, radius: 60 }
-        ],
-        outro: 'Marisol: "Palmera is ours tonight, hotshot. Drinks on the house."'
-      }
-    ];
+  var JOBS = [
+    {
+      id: 'delivery', title: 'First Delivery', pay: 220, par: 110,
+      intro: [
+        ['Marisol', 'You drive, you keep quiet, you get paid. That is the whole contract.'],
+        ['You', 'And the package?'],
+        ['Marisol', 'A sealed case for the Hotel Sol. Do not open it, do not drop it, do not be late.']
+      ],
+      objective: 'Take the case to the Hotel Sol door',
+      from: 'showroom', to: 'hotel', needsCar: false
+    },
+    {
+      id: 'theft', title: 'Showroom Nerves', pay: 340, par: 120,
+      intro: [
+        ['Marisol', 'Azure Motors keeps a GT on the kerb like it is nothing. It is not nothing.'],
+        ['You', 'You want the azure car.'],
+        ['Marisol', 'I want it at the warehouse before anyone misses it. Steal it clean.']
+      ],
+      objective: 'Steal the azure GT and park it at the warehouse',
+      from: 'showroom', to: 'warehouse', needsCar: true, specificCar: 'azure'
+    },
+    {
+      id: 'escort', title: 'Escort the Singer', pay: 420, par: 130,
+      intro: [
+        ['Marisol', 'Lola sings at Club Vice tonight. Her ex has other plans for her evening.'],
+        ['You', 'So I am a chauffeur with fists.'],
+        ['Marisol', 'You are whatever keeps her safe until the club door. Drive her there.']
+      ],
+      objective: 'Drive the singer from the showroom to Club Vice',
+      from: 'showroom', to: 'club', needsCar: true
+    },
+    {
+      id: 'getaway', title: 'Dockside Getaway', pay: 560, par: 105,
+      intro: [
+        ['Marisol', 'A friend robbed the wrong safe at the marina. The police agree with me.'],
+        ['You', 'Pick him up and lose the heat.'],
+        ['Marisol', 'Pick him up, lose the heat, THEN bring him to the diner. In that order.']
+      ],
+      objective: 'Reach the marina, lose the cops, then reach the diner',
+      from: 'marina', to: 'diner', needsCar: true, heatOnPickup: 95
+    },
+    {
+      id: 'showdown', title: 'Boardwalk Showdown', pay: 700, par: 140,
+      intro: [
+        ['Marisol', 'Rico and his crew jumped my courier on the boardwalk. Send a message.'],
+        ['You', 'Fists or iron?'],
+        ['Marisol', 'Your choice. Just make sure three of them stay down and you walk away.']
+      ],
+      objective: 'Win the boardwalk fight: drop 3 of Rico\'s crew',
+      from: 'boardwalk', to: 'boardwalk', fight: 3
+    },
+    {
+      id: 'finale', title: 'Palmera Heat', pay: 1100, par: 170,
+      intro: [
+        ['Marisol', 'Last job. The bank courier case goes from Banco Palmera to my garage.'],
+        ['You', 'And every cop in town will want a word.'],
+        ['Marisol', 'Then do not stop to chat. Finish this and Palmera is yours, partner.']
+      ],
+      objective: 'Carry the bank case to Palmera Garage',
+      from: 'bank', to: 'garage', needsCar: false
+    }
+  ];
 
-    const runner = {
-      jobs: jobs,
-      jobIndex: Math.min(Save.data.jobIndex || 0, jobs.length),
-      stageIndex: 0,
-      active: false,
-      complete: Save.data.jobIndex >= jobs.length,
-      dialogue: '', dialogueTimer: 0,
-      fightsWon: 0,
-      jobStartTime: 0,
-      jobHadWanted: false,
-      taxi: null,
+  function create(city, save) {
+    var runner = {
+      jobs: JOBS,
+      index: 0,
+      active: null, // { job, phase, elapsed, target, fightLeft }
+      dialogue: null,
+      dialogueTimer: 0,
+      completed: save && save.jobsDone ? save.jobsDone.slice() : [],
+      fare: null,
 
-      currentJob: function () { return this.jobs[this.jobIndex] || null; },
-      currentStage: function () { const j = this.currentJob(); return j ? j.stages[this.stageIndex] : null; },
-
-      startJob: function (game) {
-        const job = this.currentJob();
-        if (!job || this.active) return;
-        this.active = true; this.stageIndex = 0; this.fightsWon = 0;
-        this.jobStartTime = game.time; this.jobHadWanted = false;
-        this.say(job.intro, 6);
-        if (job.crime) game.flagMissionCrimeSoon = true;
-        game.toast('New job: ' + job.title);
+      currentJob: function () {
+        return this.index < JOBS.length ? JOBS[this.index] : null;
       },
-      say: function (text, seconds) { this.dialogue = text; this.dialogueTimer = seconds || 4; },
+      isComplete: function () { return this.index >= JOBS.length; },
 
-      objective: function () {
-        if (this.taxi) return { text: 'Taxi: drop your fare at the flag', x: this.taxi.x, y: this.taxi.y };
-        const stage = this.currentStage();
-        if (!this.active || !stage) {
-          if (this.complete) return { text: 'Story complete - free roam Palmera, run taxi fares', x: 0, y: 0 };
-          return { text: 'Visit Club Sirena to take Marisol\'s next job', x: city.landmarks.club.door.x, y: city.landmarks.club.door.y };
-        }
-        if (stage.needNoWanted) return { text: stage.text, x: 0, y: 0 };
-        return { text: stage.text, x: stage.x, y: stage.y };
-      },
-
-      update: function (dt, game) {
-        this.dialogueTimer = Math.max(0, this.dialogueTimer - dt);
-        if (game.police.stars > 0) this.jobHadWanted = true;
-        // Taxi fare handling.
-        if (this.taxi) {
-          if (game.player.car && U.distance(game.player.x, game.player.y, this.taxi.x, this.taxi.y) < 62) {
-            const fare = C.rewards.taxiBase + this.taxi.dist * C.rewards.taxiPerMeter;
-            Save.addCash(fare); Save.data.taxiFares++; Save.store();
-            game.toast('Fare paid: ' + U.formatCash(fare));
-            global.PalmeraAudio.cash();
-            this.taxi = null;
-          }
-          return;
-        }
-        if (!this.active) {
-          // Standing at the club door starts the next job.
-          const door = city.landmarks.club.door;
-          if (!this.complete && U.distance(game.player.x, game.player.y, door.x, door.y) < 48 && game.input.interactPressed) this.startJob(game);
-          return;
-        }
-        const stage = this.currentStage();
-        if (!stage) return;
-        let stageDone = false;
-        if (stage.needNoWanted) stageDone = game.police.stars === 0 && game.police.heat < 4;
-        else if (stage.needFights) stageDone = this.fightsWon >= stage.needFights;
-        else if (stage.needAzure) stageDone = !!(game.player.car && game.player.car.isAzure);
-        else if (stage.needCar) stageDone = !!game.player.car && U.distance(game.player.x, game.player.y, stage.x, stage.y) < stage.radius;
-        else stageDone = U.distance(game.player.x, game.player.y, stage.x, stage.y) < stage.radius;
-        if (!stageDone) return;
-
-        this.stageIndex++;
-        global.PalmeraAudio.pickup();
-        if (this.stageIndex < this.currentJob().stages.length) { game.toast('Objective updated'); return; }
-        // Job finished: pay out, with a clean-run bonus for the finale.
-        const job = this.currentJob();
-        let pay = job.reward;
-        if (this.jobIndex === this.jobs.length - 1 && !this.jobHadWanted) {
-          pay += C.rewards.cleanRunBonus;
-          const elapsed = game.time - this.jobStartTime;
-          if (!Save.data.bestCleanRun || elapsed < Save.data.bestCleanRun) Save.data.bestCleanRun = Math.round(elapsed);
-          game.toast('Clean run bonus: +' + U.formatCash(C.rewards.cleanRunBonus));
-        }
-        Save.addCash(pay); Save.data.jobsDone++;
-        this.say(job.outro, 6);
-        game.toast(job.title + ' complete: ' + U.formatCash(pay));
-        global.PalmeraAudio.cash();
-        this.jobIndex++; Save.data.jobIndex = this.jobIndex; Save.store();
-        this.active = false; this.stageIndex = 0;
-        if (this.jobIndex >= this.jobs.length) { this.complete = true; game.onStoryComplete(); }
-      },
-
-      startTaxiFare: function (game) {
-        if (this.taxi) return false;
-        const spots = [city.landmarks.hotel.door, city.landmarks.marina.door, city.landmarks.diner.door, city.landmarks.boardwalk.door, city.landmarks.showroom.door];
-        const dest = U.choice(spots);
-        this.taxi = { x: dest.x, y: dest.y, dist: U.distance(game.player.x, game.player.y, dest.x, dest.y) };
-        game.toast('Taxi fare: drop-off marked on the minimap');
+      startNext: function (world) {
+        var job = this.currentJob();
+        if (!job || this.active) return false;
+        this.dialogue = job.intro.slice();
+        this.dialogueTimer = 7;
+        this.active = { job: job, phase: 'go', elapsed: 0, fightLeft: job.fight || 0, heatApplied: false };
+        globalThis.SND.objective();
+        world.toast('New job: ' + job.title);
         return true;
       },
 
-      registerFightWin: function () { this.fightsWon++; }
+      targetPoint: function () {
+        if (this.fare) return this.fare.target;
+        if (!this.active) return null;
+        var job = this.active.job;
+        if (job.fight) return { x: 1500, y: CFG_BOARDWALK_Y(), name: 'Boardwalk' };
+        var lm = city.landmarks[job.to];
+        return lm ? { x: lm.door.x, y: lm.door.y, name: lm.name } : null;
+      },
+
+      objectiveText: function () {
+        if (this.fare) return this.fare.phase === 'pickup' ? 'Pick up your fare' : 'Drop your fare at ' + this.fare.targetName;
+        if (this.dialogue) return 'Marisol is talking...';
+        if (this.active) return this.active.job.objective;
+        if (this.isComplete()) return 'Story complete - free roam Palmera';
+        var job = this.currentJob();
+        return job ? 'Meet Marisol\'s contact: start "' + job.title + '" (E near a marker)' : 'Free roam';
+      },
+
+      update: function (dt, world) {
+        if (this.dialogue) {
+          this.dialogueTimer -= dt;
+          if (this.dialogueTimer <= 0 || world.input.interactPressed) this.dialogue = null;
+        }
+        // Taxi fare lifecycle.
+        if (this.fare) { this.updateFare(dt, world); return; }
+        if (!this.active || this.dialogue) return;
+        var job = this.active.job;
+        this.active.elapsed += dt;
+        if (job.fight) return; // progress arrives via onEnemyDown
+        var target = this.targetPoint();
+        if (!target) return;
+        var player = world.player;
+        var near = U.distance(player.x, player.y, target.x, target.y) < 58;
+        if (!near) return;
+        if (job.needsCar && !player.driving) { world.hint('You need a car for this drop'); return; }
+        if (job.specificCar === 'azure' && !(player.car && player.car.isAzure)) {
+          world.hint('Marisol wants the azure GT specifically');
+          return;
+        }
+        if (job.heatOnPickup && !this.active.heatApplied) {
+          // Arriving at the marina IS the pickup: heat arrives, then
+          // the drop only counts once the stars are gone.
+          this.active.heatApplied = true;
+          world.police.heat = Math.max(world.police.heat, job.heatOnPickup);
+          world.toast('That is him - now lose the cops!');
+          return;
+        }
+        if (job.heatOnPickup && world.police.stars > 0) {
+          world.hint('Lose the wanted stars before the drop');
+          return;
+        }
+        this.completeJob(world);
+      },
+
+      completeJob: function (world) {
+        var job = this.active.job;
+        var elapsed = this.active.elapsed;
+        var bonus = elapsed <= job.par ? Math.round(job.pay * 0.35) : 0;
+        var total = job.pay + bonus;
+        world.player.cash += total;
+        world.earn(total);
+        this.completed.push(job.id);
+        world.toast('Job done: ' + job.title + '  +' + U.formatCash(total) + (bonus ? ' (clean-run bonus!)' : ''));
+        globalThis.SND.cash();
+        this.active = null;
+        this.index++;
+        if (this.isComplete()) world.onStoryComplete();
+      },
+
+      onEnemyDown: function (world) {
+        if (!this.active || !this.active.job.fight) return;
+        this.active.fightLeft--;
+        world.toast('Crew down: ' + (this.active.job.fight - this.active.fightLeft) + '/' + this.active.job.fight);
+        if (this.active.fightLeft <= 0) this.completeJob(world);
+      },
+
+      // --- Taxi fares: repeatable income between story beats. ---
+      startFare: function (world) {
+        if (this.fare) return false;
+        var ped = world.peds.list.find(function (p) { return !p.dead && p.state !== 'down'; });
+        if (!ped) return false;
+        var doors = city.landmarkList;
+        var lm = doors[Math.floor(Math.random() * doors.length)];
+        this.fare = {
+          phase: 'pickup', passenger: ped,
+          target: { x: lm.door.x, y: lm.door.y }, targetName: lm.name,
+          pay: 0
+        };
+        ped.state = 'chat'; ped.chatText = 'Taxi! Over here!'; ped.chatTimer = 3;
+        world.toast('Fare waiting - pick them up in a taxi');
+        return true;
+      },
+      updateFare: function (dt, world) {
+        var fare = this.fare;
+        var player = world.player;
+        if (fare.phase === 'pickup') {
+          if (player.driving && player.car && player.car.type === 'taxi' &&
+              U.distance(player.x, player.y, fare.passenger.x, fare.passenger.y) < 52) {
+            fare.phase = 'dropoff';
+            fare.passenger.state = 'down'; // riding along, hidden from the street
+            fare.passenger.dead = true;
+            fare.pay = Math.max(35, Math.round(U.distance(player.x, player.y, fare.target.x, fare.target.y) * 0.09));
+            world.toast('Fare aboard: ' + fare.targetName);
+            globalThis.SND.pickup();
+          }
+        } else if (U.distance(player.x, player.y, fare.target.x, fare.target.y) < 56) {
+          player.cash += fare.pay;
+          world.earn(fare.pay);
+          world.save.faresServed++;
+          world.toast('Fare paid ' + U.formatCash(fare.pay));
+          globalThis.SND.cash();
+          this.fare = null;
+        }
+      }
     };
+
+    function CFG_BOARDWALK_Y() { return globalThis.CFG.WORLD.boardwalkY + 30; }
     return runner;
   }
 
-  global.PalmeraMissions = { create: createRunner };
-})(typeof window !== 'undefined' ? window : globalThis);
+  globalThis.PalmeraMissions = { create: create, JOBS: JOBS };
+  globalThis.MISSIONS = globalThis.PalmeraMissions;
+})();

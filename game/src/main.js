@@ -1,328 +1,548 @@
-// Palmera Heat - bootstrap, game loop, combat resolution, camera,
-// collision billing and the staged ?shot= scenes used for screenshots.
-(function (global) {
+// Palmera Heat - game loop and world wiring.
+// This module owns the canvas, the input map, the camera, combat
+// resolution, crash billing, particles and the day-night cycle, and it
+// stitches the specialist systems (city, traffic, pedestrians, player,
+// police, missions, HUD, audio, save) into one world object that they
+// all share. It also stages the four photographic ?shot= scenes the
+// screenshot tool visits, and publishes window.__palmera for it.
+(function () {
   'use strict';
-  const U = global.PalmeraUtils;
-  const C = global.PalmeraConfig;
-  const AudioSys = global.PalmeraAudio;
-  const Save = global.PalmeraSave;
+  var U = globalThis.U;
+  var CFG = globalThis.CFG;
 
-  const canvas = document.getElementById('game');
-  const ctx = canvas.getContext('2d');
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  var view = { w: 1280, h: 800 };
 
-  function resize() { canvas.width = global.innerWidth; canvas.height = global.innerHeight; }
-  global.addEventListener('resize', resize); resize();
+  function resize() {
+    view.w = window.innerWidth;
+    view.h = window.innerHeight;
+    canvas.width = view.w;
+    canvas.height = view.h;
+  }
+  window.addEventListener('resize', resize);
+  resize();
 
-  Save.load();
-  const city = global.PalmeraCity.build();
-  const trafficSpawn = global.PalmeraVehicles.spawnTraffic(city);
-  const traffic = trafficSpawn.cars;
-  const peds = global.PalmeraPeds.spawn();
-  const police = global.PalmeraPolice.create();
-  const player = global.PalmeraPlayer.create(city.landmarks.hotel.door.x, city.landmarks.hotel.door.y + 30);
-  player.cash = Save.data.cash;
-  const runner = global.PalmeraMissions.create(city);
+  // ------------------------------------------------------------ world
+  var save = globalThis.SAVE.load();
+  var city = globalThis.CITY.create(1986);
+  var traffic = globalThis.VEH.create ? globalThis.PalmeraVehicles.create(city) : null;
+  var peds = globalThis.PEDS.create(city);
+  var showroomDoor = city.landmarks.showroom.door;
+  var player = globalThis.PLAYER.create(showroomDoor.x - 40, showroomDoor.y + 58);
+  player.cash = save.cash || 0;
+  var police = globalThis.POLICE.create(city);
+  var runner = globalThis.MISSIONS.create(city, save);
+  runner.index = Math.min(save.jobsDone ? save.jobsDone.length : 0, runner.jobs.length);
 
-  const input = {
-    up: false, down: false, left: false, right: false, shift: false,
-    attackHeld: false, attackPressed: false, dodgePressed: false, interactPressed: false,
-    mouseX: 0, mouseY: 0, mouseWorldX: 0, mouseWorldY: 0
-  };
-  const cam = { x: player.x - global.innerWidth / 2, y: player.y - global.innerHeight / 2 };
-  const dedupe = U.createPairDedupe();
-  const sparks = [];
+  var crashDedupe = U.createPairDedupe();
+  var crashCooldowns = new Map();
 
-  const game = {
-    state: 'title', time: 0, hour: C.startHour, player: player, police: police,
-    runner: runner, city: city, traffic: traffic, peds: peds, input: input,
-    toasts: [], districtToast: 0, lastDistrict: '', nearCar: null,
-    flagMissionCrimeSoon: false,
+  var world = {
+    mode: 'title', // title | playing | paused | over | complete
+    city: city, traffic: traffic, peds: peds, player: player,
+    police: police, runner: runner, save: save,
+    clockMinutes: CFG.DAY.startMinutes,
+    district: 'Neon Strip',
+    toasts: [], hintText: '', hintTimer: 0,
+    mouseWorld: null,
+    shakeAmount: 0, time: 0,
+    bullets: [], tracers: [], particles: [], skids: [], thugs: [],
+    input: null, // filled below
+    fightSpawned: false,
+
     toast: function (text) {
-      this.toasts.push({ text: text, life: 3.4 });
-      if (this.toasts.length > 3) this.toasts.shift();
+      this.toasts.push({ text: text, ttl: 3.4 });
+      if (this.toasts.length > 4) this.toasts.shift();
     },
-    onCrime: function (kind, x, y) {
-      // Crimes only heat up when someone could plausibly witness them.
-      let witnessed = false;
-      for (const ped of peds) if (U.distance(ped.x, ped.y, x, y) < 240) { witnessed = true; break; }
-      if (!witnessed) for (const car of traffic) if (U.distance(car.x, car.y, x, y) < 260) { witnessed = true; break; }
-      if (!witnessed && police.cars.length) witnessed = true;
-      if (witnessed || kind === 'hitPolice') police.addHeat(C.wanted.crimePoints[kind] || 10);
+    hint: function (text) { this.hintText = text; this.hintTimer = 1.2; },
+    shake: function (amount) { this.shakeAmount = Math.min(14, this.shakeAmount + amount); },
+    earn: function (amount) {
+      this.save.cash = this.player.cash;
+      this.save.lifetimeEarned += amount;
+      this.persist();
     },
-    onPunch: function (pl) {
-      const tx = pl.x + Math.cos(pl.aimAngle) * C.player.punchRange;
-      const ty = pl.y + Math.sin(pl.aimAngle) * C.player.punchRange;
-      let hitAny = false;
-      for (const ped of peds) {
-        if (ped.health > 0 && U.distance(tx, ty, ped.x, ped.y) < 26) {
-          ped.health -= C.player.punchDamage; ped.hitFlash = 1; hitAny = true;
-          if (ped.health <= 0 && runner.stageIndex >= 0) {
-            // Boardwalk rivals count toward the showdown job.
-            if (pl.y > C.boardwalkY - 40) runner.registerFightWin();
-          }
+    persist: function () {
+      this.save.cash = this.player.cash;
+      this.save.jobsDone = this.runner.completed.slice();
+      this.save.jobsCompleted = this.runner.completed.length;
+      this.save.storyComplete = this.runner.isComplete();
+      globalThis.SAVE.store(this.save);
+    },
+    reportCrime: function (kind, x, y) {
+      if (this.police.report(kind, x, y, this)) {
+        this.peds.scare(x, y, 180);
+      }
+    },
+    trafficPedsCheck: function (car) { this.peds.scare(car.x, car.y, 66); },
+
+    // ------------------------------------------------------ combat
+    meleeAt: function (x, y, damage, attacker) {
+      var hit = false;
+      this.thugs.forEach(function (thug) {
+        if (!thug.dead && U.distance(x, y, thug.x, thug.y) < 30) {
+          thug.health -= damage; hit = true;
+          if (thug.health <= 0) { thug.dead = true; this.onThugDown(thug); }
         }
-      }
-      for (const cop of police.officers) {
-        if (U.distance(tx, ty, cop.x, cop.y) < 26) { cop.health -= C.player.punchDamage; cop.hitFlash = 1; hitAny = true; this.onCrime('hitPolice', pl.x, pl.y); }
-      }
-      if (hitAny) this.onCrime('punch', pl.x, pl.y);
+      }, this);
+      this.peds.list.forEach(function (ped) {
+        if (!ped.dead && ped.state !== 'down' && U.distance(x, y, ped.x, ped.y) < 26) {
+          ped.health -= damage; hit = true;
+          if (ped.health <= 0) { ped.state = 'down'; ped.dead = true; }
+          this.reportCrime('assault', ped.x, ped.y);
+          this.peds.scare(ped.x, ped.y, 200);
+        }
+      }, this);
+      this.police.officers.forEach(function (officer) {
+        if (!officer.dead && U.distance(x, y, officer.x, officer.y) < 28) {
+          officer.health -= damage; hit = true;
+          if (officer.health <= 0) officer.dead = true;
+          this.reportCrime('policeHit', officer.x, officer.y);
+        }
+      }, this);
+      return hit;
     },
-    onShoot: function (pl) {
-      const tx = pl.x + Math.cos(pl.aimAngle) * C.player.pistolRange;
-      const ty = pl.y + Math.sin(pl.aimAngle) * C.player.pistolRange;
-      let best = null, bestD = 30;
-      const all = peds.concat(police.officers);
-      for (const target of all) {
-        // Distance from the target to the shot line.
-        const d = Math.abs((target.y - pl.y) * Math.cos(pl.aimAngle) - (target.x - pl.x) * Math.sin(pl.aimAngle));
-        const along = (target.x - pl.x) * Math.cos(pl.aimAngle) + (target.y - pl.y) * Math.sin(pl.aimAngle);
-        if (along > 0 && along < C.player.pistolRange && d < bestD) { best = target; bestD = d; }
+    fireBullet: function (shooter) {
+      var range = CFG.PLAYER.pistolRange;
+      var best = null, bestDist = range;
+      var self = this;
+      function consider(x, y, radius, apply) {
+        var d = U.distance(shooter.x, shooter.y, x, y);
+        if (d > bestDist) return;
+        var ang = U.angleTo(shooter.x, shooter.y, x, y);
+        if (Math.abs(U.angleDelta(shooter.angle, ang)) > 0.09 + Math.atan2(radius, d)) return;
+        bestDist = d; best = { x: x, y: y, apply: apply };
       }
-      if (best) {
-        best.health -= C.player.pistolDamage; best.hitFlash = 1;
-        if (best.health <= 0 && pl.y > C.boardwalkY - 40 && peds.indexOf(best) >= 0) runner.registerFightWin();
-        spawnSparks(best.x, best.y, 5, '#ffd76a');
+      this.thugs.forEach(function (thug) {
+        if (!thug.dead) consider(thug.x, thug.y, 12, function () {
+          thug.health -= CFG.PLAYER.pistolDamage;
+          if (thug.health <= 0) { thug.dead = true; self.onThugDown(thug); }
+        });
+      });
+      this.peds.list.forEach(function (ped) {
+        if (!ped.dead && ped.state !== 'down') consider(ped.x, ped.y, 10, function () {
+          ped.state = 'down'; ped.dead = true;
+          self.reportCrime('assault', ped.x, ped.y);
+        });
+      });
+      this.police.officers.forEach(function (officer) {
+        if (!officer.dead) consider(officer.x, officer.y, 11, function () {
+          officer.health -= CFG.PLAYER.pistolDamage;
+          if (officer.health <= 0) officer.dead = true;
+          self.reportCrime('policeHit', officer.x, officer.y);
+        });
+      });
+      var endX = shooter.x + Math.cos(shooter.angle) * (best ? bestDist : range);
+      var endY = shooter.y + Math.sin(shooter.angle) * (best ? bestDist : range);
+      if (best) best.apply();
+      this.addTracer(shooter.x + Math.cos(shooter.angle) * 20, shooter.y + Math.sin(shooter.angle) * 20, endX, endY);
+      // A spent casing pops out and skitters across the pavement.
+      this.particles.push({
+        kind: 'casing', x: shooter.x, y: shooter.y,
+        vx: Math.cos(shooter.angle + Math.PI / 2) * 60, vy: Math.sin(shooter.angle + Math.PI / 2) * 60,
+        ttl: 0.7, max: 0.7
+      });
+    },
+    addTracer: function (x1, y1, x2, y2) {
+      this.tracers.push({ x1: x1, y1: y1, x2: x2, y2: y2, ttl: 0.09 });
+    },
+    onThugDown: function (thug) {
+      this.toast('Crew member down');
+      this.runner.onEnemyDown(this);
+      this.burst(thug.x, thug.y, '#e84393', 10);
+    },
+
+    // ------------------------------------------------------ crashes
+    // Crash damage is billed once per unordered pair per frame (the
+    // pair-key dedupe in utils), plus a short cooldown so a grinding
+    // contact does not melt both cars in a second.
+    onCarCrash: function (a, b, impact) {
+      if (b) {
+        var key = U.pairKey(a.id, b.id);
+        if (!crashDedupe.claim(key)) return;
+        var now = this.time;
+        if (crashCooldowns.get(key) && now - crashCooldowns.get(key) < 0.35) return;
+        crashCooldowns.set(key, now);
       }
-      this.onCrime('shoot', pl.x, pl.y);
-      void tx; void ty;
+      var damage = U.clamp((impact - 55) * 0.16, 2, 26);
+      if (damage <= 0) return;
+      a.health -= damage / a.bulk;
+      if (b) {
+        b.health -= damage / b.bulk;
+        if (b.isPolice) this.reportCrime('policeHit', b.x, b.y);
+        else if (!b.occupied) this.reportCrime('assault', b.x, b.y);
+      }
+      this.burst((a.x + (b ? b.x : a.x)) / 2, (a.y + (b ? b.y : a.y)) / 2, '#ffd76a', 12);
+      this.shake(U.clamp(impact * 0.03, 2, 9));
+      globalThis.SND.crash();
     },
-    shake: 0,
-    onCarCrash: function (car, impact) {
-      AudioSys.crash();
-      this.shake = Math.min(14, impact * 0.05);
-      car.health -= impact * 0.06;
-      spawnSparks(car.x, car.y, 10, '#ffb347');
-      this.onCrime('hitCar', car.x, car.y);
+    addSkid: function (car) {
+      this.skids.push({ x: car.x - Math.cos(car.angle) * 14, y: car.y - Math.sin(car.angle) * 14, angle: car.angle, ttl: 7 });
+      if (this.skids.length > 420) this.skids.splice(0, this.skids.length - 420);
     },
-    onPoliceRam: function (copCar) {
-      if (player.car) {
-        player.car.health -= C.police.ramDamage;
-        spawnSparks(player.x, player.y, 8, '#7ab8ff');
-        AudioSys.crash();
-        if (player.car.health <= 25) global.PalmeraPlayer.hurt(player, 2, this);
+    burst: function (x, y, color, count) {
+      for (var i = 0; i < count; i++) {
+        var a = Math.random() * Math.PI * 2;
+        var s = U.randRange(Math.random, 30, 170);
+        this.particles.push({ kind: 'spark', x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, ttl: 0.45, max: 0.45, color: color });
       }
     },
-    onPlayerDown: function () { this.state = 'gameover'; AudioSys.stopEngine(); AudioSys.setSiren(false); },
-    onStoryComplete: function () { this.state = 'complete'; }
+
+    onPlayerDown: function () {
+      this.mode = 'over';
+      this.toast('Wasted');
+      globalThis.SND.setSiren(false);
+      globalThis.SND.stopEngine();
+      this.persist();
+    },
+    onStoryComplete: function () {
+      this.mode = 'complete';
+      this.save.storyComplete = true;
+      this.persist();
+    }
   };
 
-  function spawnSparks(x, y, n, color) {
-    for (let i = 0; i < n; i++) sparks.push({ x: x, y: y, vx: U.rand(-160, 160), vy: U.rand(-160, 160), life: U.rand(0.2, 0.55), color: color });
-  }
+  // ------------------------------------------------------------ input
+  var input = {
+    up: false, down: false, left: false, right: false,
+    sprint: false, roll: false,
+    attacking: false, interactPressed: false, rollPressed: false
+  };
+  world.input = input;
+  var mouse = { x: view.w / 2, y: view.h / 2, down: false };
 
-  function startGame() {
-    if (game.state === 'gameover') {
-      player.health = C.player.maxHealth; player.dead = false;
-      player.car = null;
-      player.x = city.landmarks.hotel.door.x; player.y = city.landmarks.hotel.door.y + 30;
-      police.heat = 0; police.cars = []; police.officers = [];
-    }
-    game.state = 'playing';
-    AudioSys.ensure(); AudioSys.startMusic();
-    if (!runner.active && !runner.complete && runner.jobIndex === 0) runner.say('Marisol: "Club Sirena, hotshot. First job is waiting."', 5);
-  }
-  game.startGame = startGame;
-
-  // --- Input -------------------------------------------------------------
-  const KEYMAP = {
+  var KEYMAP = {
     KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down',
-    KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right'
+    KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+    ShiftLeft: 'sprint', ShiftRight: 'sprint', Space: 'roll'
   };
-  global.addEventListener('keydown', function (e) {
-    if (KEYMAP[e.code]) { input[KEYMAP[e.code]] = true; e.preventDefault(); }
-    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') input.shift = true;
-    if (e.code === 'Space') { input.dodgePressed = true; e.preventDefault(); }
-    if (e.code === 'KeyE' || e.code === 'KeyF') input.interactPressed = true;
-    if (e.code === 'Tab') { player.weapon = player.weapon === 'fists' ? 'pistol' : 'fists'; e.preventDefault(); }
-    if (e.code === 'KeyM') { game.toast(AudioSys.toggleMute() ? 'Sound off' : 'Sound on'); }
-    if (e.code === 'KeyP' || e.code === 'Escape') {
-      if (game.state === 'playing') game.state = 'paused';
-      else if (game.state === 'paused') game.state = 'playing';
+  window.addEventListener('keydown', function (ev) {
+    globalThis.SND.unlock();
+    if (ev.code === 'Tab') {
+      ev.preventDefault();
+      if (world.mode === 'playing') {
+        player.weapon = player.weapon === 'fists' ? 'pistol' : 'fists';
+        world.hint('Weapon: ' + player.weapon);
+      }
+      return;
     }
-    if (e.code === 'Enter') {
-      if (game.state === 'title' || game.state === 'gameover' || game.state === 'complete') startGame();
+    if (ev.code === 'Enter') {
+      if (world.mode === 'title' || world.mode === 'over') startGame();
+      else if (world.mode === 'complete') world.mode = 'playing';
+      return;
+    }
+    if (ev.code === 'KeyM') { if (!ev.repeat) world.hint(globalThis.SND.toggleMute() ? 'Muted' : 'Sound on'); return; }
+    if (ev.code === 'KeyH') {
+      // A horn blast behind the wheel startles the pavement crowd.
+      if (!ev.repeat && world.mode === 'playing' && player.driving) {
+        globalThis.SND.horn();
+        peds.scare(player.x, player.y, 120);
+      }
+      return;
+    }
+    if (ev.code === 'KeyP' || ev.code === 'Escape') {
+      if (world.mode === 'playing') world.mode = 'paused';
+      else if (world.mode === 'paused') world.mode = 'playing';
+      return;
+    }
+    if (ev.code === 'KeyE' || ev.code === 'KeyF') { if (!ev.repeat) input.interactPressed = true; return; }
+    if (ev.code === 'Space') { if (!ev.repeat) input.rollPressed = true; ev.preventDefault(); }
+    var slot = KEYMAP[ev.code];
+    if (slot) { input[slot] = true; ev.preventDefault(); }
+  });
+  window.addEventListener('keyup', function (ev) {
+    var slot = KEYMAP[ev.code];
+    if (slot) input[slot] = false;
+  });
+  canvas.addEventListener('mousemove', function (ev) { mouse.x = ev.clientX; mouse.y = ev.clientY; });
+  canvas.addEventListener('mousedown', function (ev) { globalThis.SND.unlock(); mouse.down = true; input.attacking = true; });
+  window.addEventListener('mouseup', function () { mouse.down = false; input.attacking = false; });
+  canvas.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+  // Losing the tab mid-chase should never cost a run: auto-pause.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && world.mode === 'playing') {
+      world.mode = 'paused';
+      world.toast('Auto-paused');
     }
   });
-  global.addEventListener('keyup', function (e) {
-    if (KEYMAP[e.code]) input[KEYMAP[e.code]] = false;
-    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') input.shift = false;
-  });
-  canvas.addEventListener('mousemove', function (e) { input.mouseX = e.clientX; input.mouseY = e.clientY; });
-  canvas.addEventListener('mousedown', function () { input.attackHeld = true; input.attackPressed = true; if (game.state === 'title') startGame(); });
-  global.addEventListener('mouseup', function () { input.attackHeld = false; });
 
-  // --- Collisions: damage billed once per pair per frame ------------------
-  function resolveCarCollisions(dt) {
-    dedupe.reset();
-    const all = traffic.concat(police.cars);
-    if (player.car && all.indexOf(player.car) < 0) all.push(player.car);
-    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
-      const a = all[i], b = all[j];
-      const d = U.distance(a.x, a.y, b.x, b.y);
-      const minD = (a.w + b.w) / 2 * 0.72;
-      if (d >= minD || d === 0) continue;
-      // Separate the pair gently so they do not stick.
-      const push = (minD - d) / 2;
-      const nx = (b.x - a.x) / d, ny = (b.y - a.y) / d;
-      a.x -= nx * push; a.y -= ny * push; b.x += nx * push; b.y += ny * push;
-      if (!dedupe.claim(a.id, b.id)) continue; // already billed this frame
-      const impact = Math.abs(a.speed - b.speed);
-      if (impact > 55) {
-        a.health -= impact * 0.05; b.health -= impact * 0.05;
-        spawnSparks((a.x + b.x) / 2, (a.y + b.y) / 2, 9, '#ffb347');
-        AudioSys.crash();
-        if (a === player.car || b === player.car) {
-          game.onCrime(b.isPolice || a.isPolice ? 'hitPolice' : 'hitCar', player.x, player.y);
-        }
-        a.speed *= 0.55; b.speed *= 0.55;
-      }
+  // ------------------------------------------------------------ flow
+  function startGame() {
+    if (player.dead) {
+      player.dead = false;
+      player.health = CFG.PLAYER.maxHealth;
+      player.x = showroomDoor.x - 40; player.y = showroomDoor.y + 58;
+      police.clear();
     }
-    // Running into a pedestrian with a car is a serious crime.
-    for (const car of all) {
-      if (Math.abs(car.speed) < 40) continue;
-      for (const ped of peds) {
-        if (ped.health > 0 && U.distance(car.x, car.y, ped.x, ped.y) < 26) {
-          ped.health = 0; ped.state = 'down';
-          if (car === player.car) game.onCrime('hitPed', car.x, car.y);
-        }
-      }
-    }
-    void dt;
+    world.mode = 'playing';
+    globalThis.SND.unlock();
   }
 
-  // --- Staged screenshot scenes -------------------------------------------
-  function stageShot(name) {
+  function interact() {
+    if (player.driving) { player.exitCar(); return; }
+    var car = traffic.nearestStealable(player.x, player.y, 54);
+    if (car) { player.enterCar(car, world); return; }
+    // Talking to a contact near any landmark door starts the next job,
+    // or hails a fare when the story is between beats.
+    var nearDoor = city.landmarkList.some(function (lm) {
+      return U.distance(player.x, player.y, lm.door.x, lm.door.y) < 72;
+    });
+    if (nearDoor && !runner.active) {
+      if (!runner.startNext(world)) runner.startFare(world);
+    }
+  }
+
+  function spawnFightCrew() {
+    world.thugs = [];
+    for (var i = 0; i < 3; i++) {
+      world.thugs.push({
+        id: 900 + i, x: 1440 + i * 60, y: CFG.WORLD.boardwalkY + 30 + (i % 2) * 26,
+        angle: Math.PI, health: 46, dead: false, punchTimer: 0
+      });
+    }
+    world.fightSpawned = true;
+  }
+
+  function updateThugs(dt) {
+    world.thugs.forEach(function (thug) {
+      if (thug.dead) return;
+      var d = U.distance(thug.x, thug.y, player.x, player.y);
+      thug.angle = U.angleTo(thug.x, thug.y, player.x, player.y);
+      if (d > 30) {
+        thug.x += Math.cos(thug.angle) * 118 * dt;
+        thug.y += Math.sin(thug.angle) * 118 * dt;
+      }
+      thug.punchTimer -= dt;
+      if (d < 36 && thug.punchTimer <= 0) {
+        thug.punchTimer = 0.9;
+        globalThis.SND.punch();
+        player.takeDamage(8, world);
+      }
+    });
+  }
+
+  // ------------------------------------------------------------ shots
+  // The four staged scenes. Each one puts the world into a photogenic,
+  // truthful state: real car, real cops, real boardwalk, real azure GT.
+  function stageShot(kind) {
     startGame();
-    if (name === 'neon-drive') {
-      game.hour = 19.3;
-      const door = city.landmarks.showroom.door;
-      const car = trafficSpawn.azure;
-      car.parked = false;
-      global.PalmeraPlayer.enterCar(player, car, game);
-      police.heat = 0;
-      car.x = door.x - 170; car.y = door.y + 33; car.angle = 0; car.speed = 150;
+    if (kind === 'neon-drive') {
+      world.clockMinutes = 19 * 60 + 25; // dusk, neon just blooming
+      var car = traffic.azure;
+      player.enterCar(car, world);
+      car.x = showroomDoor.x - 170; car.y = showroomDoor.y + 33;
+      car.angle = 0; car.speed = 150;
       player.x = car.x; player.y = car.y;
-    } else if (name === 'police-chase') {
-      game.hour = 18.8;
-      const wh = city.landmarks.warehouse.door;
-      const car = traffic[0];
-      global.PalmeraPlayer.enterCar(player, car, game);
-      car.x = wh.x - 260; car.y = wh.y - 184; car.angle = 0; car.speed = 185;
-      player.x = car.x; player.y = car.y;
-      police.addHeat(120); police.computeStars();
-      while (police.cars.length < 3) global.PalmeraPolice.spawnCopCar(police, player);
-      police.cars.forEach(function (c, i) { c.x = car.x - 140 - i * 120; c.y = car.y; c.angle = 0; c.speed = 176; c.parked = false; });
-    } else if (name === 'boardwalk-fight') {
-      game.hour = 18.4;
-      const bw = city.landmarks.boardwalk.door;
-      player.x = bw.x; player.y = bw.y; player.weapon = 'fists'; player.punchTimer = 0.2;
-      let placed = 0;
-      for (const ped of peds) {
-        if (placed >= 3) break;
-        ped.x = bw.x + 30 + placed * 26; ped.y = bw.y + (placed % 2 ? 14 : -10);
-        ped.hostile = true; ped.state = 'flee'; ped.speed = 0; placed++;
-      }
-      peds[0].chatText = 'You picked the wrong beach!'; peds[0].chatShow = 9;
-      runner.fightsWon = 0;
-    } else if (name === 'azure-steal') {
-      game.hour = 19.0;
-      const door = city.landmarks.showroom.door;
-      const azure = trafficSpawn.azure;
-      azure.x = door.x + 130; azure.y = door.y + 33; azure.angle = 0; azure.parked = true;
-      player.x = azure.x - 44; player.y = azure.y + 6;
-      player.aimAngle = 0;
-      game.nearCar = azure;
+      world.toast('Palmera Boulevard at dusk');
+    } else if (kind === 'police-chase') {
+      world.clockMinutes = 21 * 60 + 10;
+      var chaseCar = traffic.nearestStealable(showroomDoor.x, showroomDoor.y, 400) || traffic.azure;
+      player.enterCar(chaseCar, world);
+      police.heat = 130; police.recomputeStars();
+      police.spawnCar(world); police.spawnCar(world); police.spawnCar(world);
+      world.toast('Three stars over Warehouse Row');
+    } else if (kind === 'boardwalk-fight') {
+      world.clockMinutes = 18 * 60 + 50;
+      player.x = 1500; player.y = CFG.WORLD.boardwalkY + 30;
+      player.angle = 0;
+      spawnFightCrew();
+      world.thugs.forEach(function (thug, i) {
+        thug.x = player.x + 44 + i * 20;
+        thug.y = player.y - 18 + i * 18;
+      });
+      player.attackFlash = 0.12;
+      peds.scare(player.x, player.y, 150);
+    } else if (kind === 'azure-steal') {
+      world.clockMinutes = 19 * 60 + 5;
+      var azure = traffic.azure;
+      player.x = azure.x - 34; player.y = azure.y + 6;
+      player.angle = 0;
+      world.hint('E - steal the Azure GT');
     }
   }
 
-  const shotParam = new URLSearchParams(global.location.search).get('shot');
-  if (shotParam) stageShot(shotParam);
+  var shotKind = null;
+  try {
+    shotKind = new URLSearchParams(window.location.search).get('shot');
+  } catch (err) { shotKind = null; }
+  if (shotKind) stageShot(shotKind);
 
-  // --- Main loop ------------------------------------------------------------
-  let last = performance.now();
+  // ------------------------------------------------------------ loop
+  var camera = { x: player.x, y: player.y };
+  var last = performance.now();
+
+  function darknessAt(minutes) {
+    if (minutes >= CFG.DAY.nightStart || minutes < CFG.DAY.dawnStart) return 1;
+    if (minutes >= CFG.DAY.duskStart) return (minutes - CFG.DAY.duskStart) / (CFG.DAY.nightStart - CFG.DAY.duskStart);
+    if (minutes >= CFG.DAY.dawnStart && minutes < CFG.DAY.dayStart) return 1 - (minutes - CFG.DAY.dawnStart) / (CFG.DAY.dayStart - CFG.DAY.dawnStart);
+    return 0;
+  }
+
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000); last = now;
-    const W = global.innerWidth, H = global.innerHeight;
-    input.mouseWorldX = cam.x + input.mouseX; input.mouseWorldY = cam.y + input.mouseY;
-
-    if (game.state === 'playing') {
-      game.time += dt;
-      game.hour = (game.hour + dt * (24 / C.dayLengthSeconds)) % 24;
-      // Interact: enter / exit cars, start taxi fares.
-      game.nearCar = player.car ? null : global.PalmeraPlayer.nearestCar(player, traffic.concat(police.cars), 52);
-      if (input.interactPressed) {
-        if (player.car) {
-          if (Math.abs(player.car.speed) < 12 && player.car.type === 'taxi' && !runner.taxi) {
-            // Sitting in a taxi with no fare: offer one, stay in the car.
-            runner.startTaxiFare(game);
-          } else global.PalmeraPlayer.exitCar(player);
-        } else if (game.nearCar) global.PalmeraPlayer.enterCar(player, game.nearCar, game);
-      }
-      global.PalmeraPlayer.update(player, dt, input, game);
-      global.PalmeraVehicles.updateTraffic(traffic, dt, player.car);
-      global.PalmeraPolice.update(police, dt, player, game);
-      const danger = { x: player.x, y: player.y, hot: police.stars > 0 || player.punchTimer > 0.1 || Math.abs(player.car ? player.car.speed : 0) > 200 };
-      global.PalmeraPeds.update(peds, dt, danger);
-      runner.update(dt, game);
-      resolveCarCollisions(dt);
-      for (const s of sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.life -= dt; }
-      for (let i = sparks.length - 1; i >= 0; i--) if (sparks[i].life <= 0) sparks.splice(i, 1);
-      game.toasts.forEach(function (t) { t.life -= dt; });
-      game.toasts = game.toasts.filter(function (t) { return t.life > 0; });
-      const district = city.districtAt(player.x, player.y);
-      if (district !== game.lastDistrict) { game.lastDistrict = district; game.districtToast = 2.2; }
-      game.districtToast = Math.max(0, game.districtToast - dt);
-      player.cash = Save.data.cash;
-    }
-    input.attackPressed = false; input.dodgePressed = false; input.interactPressed = false;
-
-    // Crash shake decays fast and nudges the camera while it lasts.
-    game.shake = Math.max(0, (game.shake || 0) - dt * 26);
-    const shakeX = game.shake ? U.rand(-game.shake, game.shake) : 0;
-    const shakeY = game.shake ? U.rand(-game.shake, game.shake) : 0;
-    // Camera with speed lookahead.
-    const lookX = player.car ? Math.cos(player.car.angle) * player.car.speed * 0.42 : 0;
-    const lookY = player.car ? Math.sin(player.car.angle) * player.car.speed * 0.42 : 0;
-    cam.x = U.lerp(cam.x, player.x + lookX - W / 2, 0.08);
-    cam.y = U.lerp(cam.y, player.y + lookY - H / 2, 0.08);
-    cam.x = U.clamp(cam.x, 0, Math.max(0, C.world.width - W));
-    cam.y = U.clamp(cam.y, 0, Math.max(0, C.world.height - H));
-
-    // --- Draw ---------------------------------------------------------------
-    const darkness = game.hour < 6 || game.hour > 18.2 ? 0.34 : (game.hour > 16.8 ? (game.hour - 16.8) / 1.4 * 0.3 : 0);
-    ctx.fillStyle = game.hour > 17 && game.hour < 20.4 ? '#2b2138' : '#10131c';
-    ctx.fillRect(0, 0, W, H);
-    ctx.save(); ctx.translate(-cam.x + shakeX, -cam.y + shakeY);
-    global.PalmeraCity.draw(ctx, cam, city, game.hour, game.time);
-    for (const car of traffic) global.PalmeraVehicles.drawCar(ctx, car, game.hour);
-    for (const car of police.cars) global.PalmeraVehicles.drawCar(ctx, car, game.hour);
-    for (const ped of peds) global.PalmeraPeds.draw(ctx, ped);
-    for (const cop of police.officers) global.PalmeraPolice.drawOfficer(ctx, cop);
-    global.PalmeraPlayer.draw(ctx, player, game.time);
-    for (const s of sparks) { ctx.fillStyle = s.color; ctx.fillRect(s.x - 2, s.y - 2, 4, 4); }
-    // Objective marker in the world.
-    const obj = runner.objective();
-    if (obj.x && game.state === 'playing') {
-      ctx.fillStyle = 'rgba(255,215,106,0.9)';
-      const bob = Math.sin(game.time * 4) * 5;
-      ctx.beginPath(); ctx.moveTo(obj.x, obj.y - 26 + bob); ctx.lineTo(obj.x - 9, obj.y - 42 + bob); ctx.lineTo(obj.x + 9, obj.y - 42 + bob); ctx.fill();
-      ctx.strokeStyle = 'rgba(255,215,106,0.55)'; ctx.beginPath(); ctx.arc(obj.x, obj.y, 20 + Math.sin(game.time * 4) * 3, 0, Math.PI * 2); ctx.stroke();
-    }
-    ctx.restore();
-    if (darkness > 0) { ctx.fillStyle = 'rgba(10,10,40,' + darkness + ')'; ctx.fillRect(0, 0, W, H); }
-    // Vignette.
-    const grad = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.42, W / 2, H / 2, Math.max(W, H) * 0.78);
-    grad.addColorStop(0, 'rgba(0,0,0,0)'); grad.addColorStop(1, 'rgba(0,0,0,0.42)');
-    ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
-    if (game.state === 'playing' || game.state === 'paused') global.PalmeraHUD.draw(ctx, game);
-    if (game.state !== 'playing') global.PalmeraHUD.drawScreen(ctx, game);
-
+    var dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    world.time += dt;
+    if (world.mode === 'playing') update(dt);
+    render();
+    input.interactPressed = false;
+    input.rollPressed = false;
     requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
 
-  global.__palmera = {
-    player: player, police: police, runner: runner, city: city,
-    traffic: traffic, peds: peds, startGame: startGame, game: game
+  function update(dt) {
+    crashDedupe.beginFrame();
+    world.clockMinutes = (world.clockMinutes + CFG.DAY.minutesPerSecond * dt) % 1440;
+    if (input.interactPressed) interact();
+    player.update(dt, input, world);
+    traffic.update(dt, player.car);
+    peds.update(dt, { city: city, playerCar: player.car });
+    police.update(dt, world);
+    // Player-car versus world-car crash checks.
+    if (player.car) {
+      traffic.all.forEach(function (other) {
+        if (other === player.car || other.occupied || other.dead) return;
+        if (U.distance(player.car.x, player.car.y, other.x, other.y) < 38) {
+          world.onCarCrash(player.car, other, Math.abs(player.car.speed));
+          other.speed = Math.max(other.speed, 40);
+        }
+      });
+      police.roadblocks.forEach(function (rb) {
+        if (Math.abs(player.car.x - rb.x) < 26 && Math.abs(player.car.y - rb.y) < rb.h / 2) {
+          world.onCarCrash(player.car, null, Math.abs(player.car.speed));
+          player.car.speed *= -0.3;
+          player.car.x -= 12;
+        }
+      });
+    }
+    // Story fight staging.
+    if (runner.active && runner.active.job.fight && !world.fightSpawned) spawnFightCrew();
+    if (!runner.active) world.fightSpawned = false;
+    updateThugs(dt);
+    runner.update(dt, world);
+    // District tracking with a toast on change.
+    var district = city.districtAt(player.x, player.y);
+    if (district !== world.district) {
+      world.district = district;
+      world.toast(district);
+    }
+    // Ephemera.
+    world.toasts.forEach(function (t) { t.ttl -= dt; });
+    world.toasts = world.toasts.filter(function (t) { return t.ttl > 0; });
+    if (world.hintTimer > 0) { world.hintTimer -= dt; if (world.hintTimer <= 0) world.hintText = ''; }
+    world.tracers.forEach(function (t) { t.ttl -= dt; });
+    world.tracers = world.tracers.filter(function (t) { return t.ttl > 0; });
+    world.skids.forEach(function (s) { s.ttl -= dt; });
+    world.skids = world.skids.filter(function (s) { return s.ttl > 0; });
+    world.particles.forEach(function (p) {
+      p.ttl -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.92; p.vy *= 0.92;
+    });
+    world.particles = world.particles.filter(function (p) { return p.ttl > 0; });
+    world.shakeAmount = Math.max(0, world.shakeAmount - dt * 26);
+    globalThis.SND.update(dt, { mode: world.mode, driving: player.driving });
+    globalThis.SND.setEngine(player.speedRatio(), player.driving);
+    // Camera: follow with a lookahead along travel direction.
+    var look = player.driving ? 0.42 : 0.12;
+    var tx = player.x + Math.cos(player.angle) * (player.car ? player.car.speed * look : 0);
+    var ty = player.y + Math.sin(player.angle) * (player.car ? player.car.speed * look : 0);
+    camera.x = U.lerp(camera.x, tx, 1 - Math.pow(0.0015, dt));
+    camera.y = U.lerp(camera.y, ty, 1 - Math.pow(0.0015, dt));
+    world.mouseWorld = {
+      x: camera.x + (mouse.x - view.w / 2),
+      y: camera.y + (mouse.y - view.h / 2)
+    };
+  }
+
+  function render() {
+    var darkness = darknessAt(world.clockMinutes);
+    ctx.fillStyle = '#0b0e14';
+    ctx.fillRect(0, 0, view.w, view.h);
+    ctx.save();
+    var shX = (Math.random() - 0.5) * world.shakeAmount;
+    var shY = (Math.random() - 0.5) * world.shakeAmount;
+    ctx.translate(view.w / 2 - camera.x + shX, view.h / 2 - camera.y + shY);
+    city.draw(ctx, camera, view, darkness, world.time);
+    // Skid marks under everything that moves.
+    ctx.fillStyle = 'rgba(12,12,14,0.5)';
+    world.skids.forEach(function (s) {
+      ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(s.angle);
+      ctx.globalAlpha = Math.min(0.5, s.ttl * 0.2);
+      ctx.fillRect(-8, -13, 16, 5); ctx.fillRect(-8, 8, 16, 5);
+      ctx.restore();
+    });
+    ctx.globalAlpha = 1;
+    traffic.draw(ctx, darkness);
+    if (player.car) globalThis.VEH.drawCar(ctx, player.car, darkness, true);
+    police.draw(ctx, darkness);
+    peds.draw(ctx);
+    world.thugs.forEach(function (thug) {
+      if (thug.dead) return;
+      ctx.save(); ctx.translate(thug.x, thug.y); ctx.rotate(thug.angle);
+      ctx.fillStyle = '#5b2333'; ctx.fillRect(-7, -7, 14, 12);
+      ctx.fillStyle = '#c68863'; ctx.beginPath(); ctx.arc(1, 0, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    });
+    player.draw(ctx, darkness);
+    // Tracers and particles.
+    world.tracers.forEach(function (t) {
+      ctx.strokeStyle = 'rgba(255,226,130,0.85)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(t.x1, t.y1); ctx.lineTo(t.x2, t.y2); ctx.stroke();
+    });
+    world.particles.forEach(function (p) {
+      ctx.globalAlpha = U.clamp(p.ttl / p.max, 0, 1);
+      ctx.fillStyle = p.kind === 'casing' ? '#d8b13a' : (p.color || '#ffd76a');
+      ctx.fillRect(p.x - 2, p.y - 2, p.kind === 'casing' ? 3 : 4, p.kind === 'casing' ? 2 : 4);
+    });
+    ctx.globalAlpha = 1;
+    // Objective marker: a bouncing gold chevron over the target.
+    var target = runner.targetPoint();
+    if (target && world.mode === 'playing') {
+      var bob = Math.sin(world.time * 5) * 5;
+      ctx.fillStyle = '#ffd32a';
+      ctx.beginPath();
+      ctx.moveTo(target.x, target.y - 34 + bob);
+      ctx.lineTo(target.x - 9, target.y - 48 + bob);
+      ctx.lineTo(target.x + 9, target.y - 48 + bob);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+    // Night wash.
+    if (darkness > 0.05 && world.mode !== 'title') {
+      ctx.fillStyle = 'rgba(8,10,34,' + (darkness * 0.28) + ')';
+      ctx.fillRect(0, 0, view.w, view.h);
+    }
+    if (world.mode === 'title') {
+      globalThis.HUD.drawMenu(ctx, view, 'PALMERA HEAT', 'A neon coastal crime story', [
+        'Enter - start  ·  WASD drive & walk  ·  Mouse aim, click attack',
+        'E/F enter or steal a car  ·  Tab swap fists / pistol  ·  Space dodge roll',
+        'Six jobs for fixer Marisol Vega, taxi fares between them.',
+        'Your saved cash and progress live in this browser.'
+      ]);
+    } else if (world.mode === 'paused') {
+      globalThis.HUD.draw(ctx, world, view);
+      globalThis.HUD.drawMenu(ctx, view, 'PAUSED', 'Palmera waits for no one else', ['P or Esc - resume']);
+    } else if (world.mode === 'over') {
+      globalThis.HUD.drawMenu(ctx, view, 'WASTED', 'The heat got you this time', ['Enter - wake up outside Azure Motors']);
+    } else if (world.mode === 'complete') {
+      globalThis.HUD.drawMenu(ctx, view, 'PALMERA IS YOURS', 'Story complete - thanks for playing', [
+        'Final cash: ' + U.formatCash(player.cash),
+        'Enter - keep free-roaming the city'
+      ]);
+    } else {
+      globalThis.HUD.draw(ctx, world, view);
+    }
+  }
+
+  // Published for the screenshot tool and for curious consoles.
+  window.__palmera = {
+    player: player,
+    police: police,
+    runner: runner,
+    city: city,
+    traffic: traffic,
+    peds: peds,
+    startGame: startGame,
+    world: world
   };
-})(typeof window !== 'undefined' ? window : globalThis);
+
+  requestAnimationFrame(frame);
+})();

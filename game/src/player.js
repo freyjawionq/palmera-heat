@@ -1,180 +1,216 @@
 // Palmera Heat - the player: on foot and behind the wheel.
-// Dodge roll carries i-frames; combat is fists or a mouse-aimed pistol.
-(function (global) {
+// On foot this module owns walking, sprinting on stamina, the dodge
+// roll with its invulnerability window, fist and pistol attacks aimed
+// with the mouse, and taking damage. Behind the wheel it owns throttle,
+// steering with speed lookahead feel, handbrake slides and exiting.
+// Crimes are reported through world.reportCrime so the wanted system
+// (and the police) react in exactly one place.
+(function () {
   'use strict';
-  const U = global.PalmeraUtils;
-  const C = global.PalmeraConfig;
-  const AudioSys = global.PalmeraAudio;
+  var U = globalThis.U;
+  var CFG = globalThis.CFG;
+  var P = CFG.PLAYER;
 
-  function createPlayer(x, y) {
-    return {
-      x: x, y: y, angle: 0, aimAngle: 0, radius: C.player.radius,
-      health: C.player.maxHealth, stamina: C.player.maxStamina,
-      cash: 0, car: null, weapon: 'fists', speed: 0,
-      dodgeTimer: 0, dodgeCooldown: 0, dodgeDir: 0, invulnerable: 0,
-      punchTimer: 0, fireTimer: 0, muzzle: 0, hurtFlash: 0,
-      shells: [], dead: false
+  function create(startX, startY) {
+    var player = {
+      x: startX, y: startY, angle: -Math.PI / 2,
+      radius: P.radius,
+      health: P.maxHealth, stamina: P.maxStamina,
+      cash: 0, weapon: 'fists', // fists | pistol
+      ammo: 24,
+      car: null, driving: false,
+      rollTimer: 0, invulnTimer: 0, fireTimer: 0, hurtTimer: 0,
+      attackFlash: 0, dead: false, moving: false, sprinting: false,
+
+      speedRatio: function () {
+        return this.car ? U.clamp(this.car.speed / this.car.topSpeed, -1, 1) : 0;
+      },
+
+      heal: function (amount) {
+        this.health = U.clamp(this.health + amount, 0, P.maxHealth);
+      },
+
+      takeDamage: function (amount, world) {
+        if (this.invulnTimer > 0 || this.dead) return false;
+        this.health -= amount;
+        this.hurtTimer = 0.3;
+        globalThis.SND.hurt();
+        if (world) world.shake(4);
+        if (this.health <= 0) {
+          this.health = 0;
+          this.dead = true;
+          if (world) world.onPlayerDown();
+        }
+        return true;
+      },
+
+      enterCar: function (car, world) {
+        car.occupied = true;
+        car.parked = false;
+        this.car = car;
+        this.driving = true;
+        this.x = car.x; this.y = car.y;
+        globalThis.SND.door();
+        globalThis.SND.setEngine(0, true);
+        if (!car.stolen && !car.wasPlayers) {
+          car.stolen = true;
+          world.reportCrime('carTheft', car.x, car.y);
+          world.toast(car.isAzure ? 'You stole the Azure GT!' : 'Vehicle stolen');
+        }
+        car.wasPlayers = true;
+      },
+
+      exitCar: function () {
+        if (!this.car) return;
+        var car = this.car;
+        car.occupied = false;
+        car.speed = 0;
+        // Step out on the left side of the car.
+        this.x = car.x + Math.cos(car.angle - Math.PI / 2) * 26;
+        this.y = car.y + Math.sin(car.angle - Math.PI / 2) * 26;
+        this.car = null;
+        this.driving = false;
+        globalThis.SND.door();
+        globalThis.SND.stopEngine();
+      },
+
+      update: function (dt, input, world) {
+        if (this.dead) return;
+        this.rollTimer = Math.max(0, this.rollTimer - dt);
+        this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+        this.fireTimer = Math.max(0, this.fireTimer - dt);
+        this.hurtTimer = Math.max(0, this.hurtTimer - dt);
+        this.attackFlash = Math.max(0, this.attackFlash - dt);
+        if (this.driving && this.car) this.updateDriving(dt, input, world);
+        else this.updateOnFoot(dt, input, world);
+      },
+
+      updateOnFoot: function (dt, input, world) {
+        var mx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+        var my = (input.down ? 1 : 0) - (input.up ? 1 : 0);
+        var len = Math.sqrt(mx * mx + my * my) || 1;
+        mx /= len; my /= len;
+        this.sprinting = !!input.sprint && (mx !== 0 || my !== 0) && this.stamina > 2;
+        if (this.sprinting) this.stamina = Math.max(0, this.stamina - P.staminaDrainPerSecond * dt);
+        else this.stamina = Math.min(P.maxStamina, this.stamina + P.staminaRegenPerSecond * dt);
+
+        if (input.rollPressed && this.rollTimer <= 0 && this.stamina >= 18) {
+          this.rollTimer = P.rollSeconds;
+          this.invulnTimer = P.rollInvulnSeconds;
+          this.stamina -= 18;
+          this.rollAngle = (mx !== 0 || my !== 0) ? Math.atan2(my, mx) : this.angle;
+          globalThis.SND.swing();
+        }
+        var speed = this.rollTimer > 0 ? P.rollSpeed : (this.sprinting ? P.sprintSpeed : P.walkSpeed);
+        var vx = 0, vy = 0;
+        if (this.rollTimer > 0) {
+          vx = Math.cos(this.rollAngle) * speed;
+          vy = Math.sin(this.rollAngle) * speed;
+        } else if (mx !== 0 || my !== 0) {
+          vx = mx * speed; vy = my * speed;
+        }
+        this.moving = vx !== 0 || vy !== 0;
+        var resolved = world.city.resolveCircle(this.x + vx * dt, this.y + vy * dt, this.radius);
+        this.x = resolved.x; this.y = resolved.y;
+        // Aim follows the mouse; movement direction is the fallback.
+        if (world.mouseWorld) this.angle = U.angleTo(this.x, this.y, world.mouseWorld.x, world.mouseWorld.y);
+        else if (this.moving) this.angle = Math.atan2(vy, vx);
+
+        if (input.attacking && this.fireTimer <= 0) this.attack(world);
+      },
+
+      attack: function (world) {
+        if (this.weapon === 'pistol') {
+          if (this.ammo <= 0) { globalThis.SND.dryFire(); this.fireTimer = 0.3; return; }
+          this.ammo--;
+          this.fireTimer = P.fireCooldown;
+          this.attackFlash = 0.07;
+          globalThis.SND.shot();
+          world.fireBullet(this);
+          world.reportCrime('gunshot', this.x, this.y);
+          world.peds.scare(this.x, this.y, 220);
+        } else {
+          this.fireTimer = 0.32;
+          this.attackFlash = 0.12;
+          globalThis.SND.swing();
+          var tx = this.x + Math.cos(this.angle) * P.punchRange;
+          var ty = this.y + Math.sin(this.angle) * P.punchRange;
+          var hitSomething = world.meleeAt(tx, ty, P.punchDamage, this);
+          if (hitSomething) globalThis.SND.punch();
+        }
+      },
+
+      updateDriving: function (dt, input, world) {
+        var car = this.car;
+        var boost = input.sprint ? 1.22 : 1;
+        if (input.up) car.speed += car.accel * boost * dt;
+        else if (input.down) car.speed -= (car.speed > 4 ? car.accel * 1.15 : car.accel * 0.55) * dt;
+        else car.speed -= car.speed * 0.55 * dt; // engine braking
+        var handbrake = input.roll; // Space while driving
+        if (handbrake) car.speed -= car.speed * 1.7 * dt;
+        car.speed = U.clamp(car.speed, -car.topSpeed * 0.36, car.topSpeed * boost);
+        var steer = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+        var speedFactor = U.clamp(Math.abs(car.speed) / 130, 0, 1.25);
+        if (steer !== 0 && Math.abs(car.speed) > 3) {
+          car.angle += steer * car.grip * speedFactor * dt * Math.sign(car.speed) * (handbrake ? 1.5 : 1);
+          if (Math.abs(car.speed) > 150) world.addSkid(car);
+        }
+        var nx = car.x + Math.cos(car.angle) * car.speed * dt;
+        var ny = car.y + Math.sin(car.angle) * car.speed * dt;
+        // Buildings stop cars dead with a crunch.
+        var probe = world.city.resolveCircle(nx, ny, 17);
+        if (Math.abs(probe.x - nx) > 1 || Math.abs(probe.y - ny) > 1) {
+          if (Math.abs(car.speed) > 95) {
+            world.onCarCrash(car, null, Math.abs(car.speed));
+            this.takeDamage(6, world);
+          }
+          car.speed *= -0.22;
+          nx = probe.x; ny = probe.y;
+        }
+        car.x = U.clamp(nx, 20, world.city.width - 20);
+        car.y = U.clamp(ny, 20, world.city.height - 20);
+        this.x = car.x; this.y = car.y;
+        this.angle = car.angle;
+        globalThis.SND.setEngine(this.speedRatio(), true);
+        if (Math.abs(car.speed) > 60) world.trafficPedsCheck(car);
+      },
+
+      draw: function (ctx, darkness) {
+        if (this.driving) return; // the car is drawn by the vehicle pass
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.beginPath(); ctx.ellipse(0, 9, 10, 4, 0, 0, Math.PI * 2); ctx.fill();
+        if (this.rollTimer > 0) ctx.rotate(this.angle + (P.rollSeconds - this.rollTimer) * 16);
+        else ctx.rotate(this.angle);
+        var hurt = this.hurtTimer > 0;
+        ctx.fillStyle = hurt ? '#ff6b6b' : '#26304a';
+        ctx.fillRect(-4, -3, 9, 5); ctx.fillRect(-4, 2, 9, 5); // legs
+        ctx.fillStyle = hurt ? '#ff8787' : '#e84393'; // the famous pink shirt
+        ctx.fillRect(-7, -7, 14, 12);
+        ctx.fillStyle = '#e8b48c';
+        ctx.beginPath(); ctx.arc(1, 0, 6, 0, Math.PI * 2); ctx.fill();
+        if (this.weapon === 'pistol') {
+          ctx.fillStyle = '#191c20';
+          ctx.fillRect(6, -2, 13, 4);
+          if (this.attackFlash > 0) {
+            ctx.fillStyle = 'rgba(255,210,90,0.95)';
+            ctx.beginPath(); ctx.arc(22, 0, 6, 0, Math.PI * 2); ctx.fill();
+          }
+        } else if (this.attackFlash > 0) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(10, 0, 12, -0.7, 0.7); ctx.stroke();
+        }
+        ctx.restore();
+        if (this.invulnTimer > 0 && this.rollTimer <= 0) {
+          ctx.strokeStyle = 'rgba(140,220,255,0.6)';
+          ctx.beginPath(); ctx.arc(this.x, this.y, 18, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
     };
+    return player;
   }
 
-  function nearestCar(player, cars, maxDist) {
-    let best = null, bestD = maxDist;
-    for (const car of cars) {
-      const d = U.distance(player.x, player.y, car.x, car.y);
-      if (d < bestD) { bestD = d; best = car; }
-    }
-    return best;
-  }
-
-  function enterCar(player, car, game) {
-    car.driver = 'player'; car.parked = false;
-    player.car = car; player.x = car.x; player.y = car.y;
-    AudioSys.door(); AudioSys.startEngine();
-    if (car.wasStolen === false || car.owner === 'npc') { /* handled by caller for wanted */ }
-    game.onCrime('stealCar', car.x, car.y);
-    if (car.isAzure) game.toast('You slid into the Azure GT. Marisol will love this.');
-  }
-
-  function exitCar(player) {
-    if (!player.car) return;
-    const car = player.car;
-    car.driver = 'traffic'; car.speed = 0; car.parked = true;
-    player.x = car.x + Math.cos(car.angle + Math.PI / 2) * 34;
-    player.y = car.y + Math.sin(car.angle + Math.PI / 2) * 34;
-    player.car = null;
-    AudioSys.door(); AudioSys.stopEngine();
-  }
-
-  function updatePlayer(player, dt, input, game) {
-    player.dodgeCooldown = Math.max(0, player.dodgeCooldown - dt);
-    player.invulnerable = Math.max(0, player.invulnerable - dt);
-    player.punchTimer = Math.max(0, player.punchTimer - dt);
-    player.fireTimer = Math.max(0, player.fireTimer - dt);
-    player.muzzle = Math.max(0, player.muzzle - dt * 14);
-    player.hurtFlash = Math.max(0, player.hurtFlash - dt * 4);
-    for (const s of player.shells) { s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 300 * dt; s.life -= dt; }
-    player.shells = player.shells.filter(function (s) { return s.life > 0; });
-
-    if (player.car) {
-      const car = player.car;
-      const spec = car;
-      let throttle = 0;
-      if (input.up) throttle = 1;
-      if (input.down) throttle = -0.55;
-      const boost = input.shift ? 1.28 : 1;
-      car.speed += throttle * spec.accel * boost * dt;
-      car.speed -= car.speed * 0.55 * dt; // drag
-      if (!throttle) car.speed -= car.speed * 1.4 * dt;
-      car.speed = U.clamp(car.speed, -130, spec.topSpeed * boost);
-      const steerInput = (input.left ? -1 : 0) + (input.right ? 1 : 0);
-      if (Math.abs(car.speed) > 4) {
-        car.angle += steerInput * (car.grip * 0.42) * dt * Math.sign(car.speed) * U.clamp(Math.abs(car.speed) / 120, 0.35, 1);
-      }
-      car.x += Math.cos(car.angle) * car.speed * dt;
-      car.y += Math.sin(car.angle) * car.speed * dt;
-      car.x = U.clamp(car.x, 40, C.world.width - 40);
-      car.y = U.clamp(car.y, 40, C.world.height - 70);
-      const hit = game.city.collideBuildings(car.x, car.y, 24);
-      if (hit && Math.abs(car.speed) > 60) {
-        game.onCarCrash(car, Math.abs(car.speed));
-        car.speed *= -0.28;
-      } else if (hit) { car.x -= Math.cos(car.angle) * 30 * dt * 4; car.y -= Math.sin(car.angle) * 30 * dt * 4; }
-      if (Math.abs(car.speed) > 215) {
-        car.skid.push({ x: car.x, y: car.y, life: 2.6 });
-        if (car.skid.length > 30) car.skid.shift();
-      }
-      for (const s of car.skid) s.life -= dt;
-      car.skid = car.skid.filter(function (s) { return s.life > 0; });
-      player.x = car.x; player.y = car.y; player.angle = car.angle;
-      AudioSys.setEngine(car.speed / spec.topSpeed);
-      return;
-    }
-
-    // On foot.
-    let mx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-    let my = (input.down ? 1 : 0) - (input.up ? 1 : 0);
-    const moving = mx !== 0 || my !== 0;
-    if (moving) { const len = Math.sqrt(mx * mx + my * my); mx /= len; my /= len; player.angle = Math.atan2(my, mx); }
-    player.aimAngle = Math.atan2(input.mouseWorldY - player.y, input.mouseWorldX - player.x);
-
-    if (input.dodgePressed && player.dodgeCooldown <= 0 && moving) {
-      player.dodgeTimer = C.player.dodgeDuration;
-      player.dodgeDir = player.angle;
-      player.dodgeCooldown = C.player.dodgeCooldown;
-      player.invulnerable = C.player.dodgeDuration + 0.06;
-    }
-    const sprinting = input.shift && player.stamina > 2 && moving;
-    if (sprinting) player.stamina = Math.max(0, player.stamina - C.player.staminaDrainPerSecond * dt);
-    else player.stamina = Math.min(C.player.maxStamina, player.stamina + C.player.staminaRegenPerSecond * dt);
-
-    let speed = sprinting ? C.player.sprintSpeed : C.player.walkSpeed;
-    if (player.dodgeTimer > 0) {
-      player.dodgeTimer -= dt;
-      player.x += Math.cos(player.dodgeDir) * 430 * dt;
-      player.y += Math.sin(player.dodgeDir) * 430 * dt;
-    } else if (moving) {
-      player.x += mx * speed * dt;
-      player.y += my * speed * dt;
-    }
-    player.speed = moving ? speed : 0;
-    player.x = U.clamp(player.x, 30, C.world.width - 30);
-    player.y = U.clamp(player.y, 30, C.world.height - 60);
-    const hitB = game.city.collideBuildings(player.x, player.y, player.radius);
-    if (hitB) { player.x -= mx * speed * dt * 1.4; player.y -= my * speed * dt * 1.4; }
-
-    // Attacks.
-    if (input.attackPressed && player.weapon === 'fists' && player.punchTimer <= 0) {
-      player.punchTimer = 0.32;
-      AudioSys.punch();
-      game.onPunch(player);
-    }
-    if (input.attackHeld && player.weapon === 'pistol' && player.fireTimer <= 0) {
-      player.fireTimer = 0.21; player.muzzle = 1;
-      AudioSys.gunshot();
-      player.shells.push({ x: player.x, y: player.y, vx: U.rand(-40, 40), vy: U.rand(-90, -50), life: 0.8 });
-      game.onShoot(player);
-    }
-  }
-
-  function hurtPlayer(player, amount, game) {
-    if (player.invulnerable > 0 || player.dead) return false;
-    player.health -= amount; player.hurtFlash = 1;
-    AudioSys.hurt();
-    if (player.health <= 0) { player.health = 0; player.dead = true; game.onPlayerDown(); }
-    return true;
-  }
-
-  function drawPlayer(ctx, player, time) {
-    // Shell casings underfoot.
-    ctx.fillStyle = '#d8a928';
-    for (const s of player.shells) ctx.fillRect(s.x - 2, s.y - 1, 4, 2);
-    if (player.car) return; // the car itself is drawn by the vehicles pass
-    ctx.save(); ctx.translate(player.x, player.y);
-    ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.arc(2, 4, 11, 0, Math.PI * 2); ctx.fill();
-    const rolling = player.dodgeTimer > 0;
-    ctx.rotate(rolling ? time * 18 : 0);
-    ctx.fillStyle = player.hurtFlash > 0.4 ? '#ffffff' : '#ff5f8f';
-    ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#20304a'; ctx.fillRect(-12, 4, 24, 7); // jacket hem
-    ctx.fillStyle = '#e8b08a';
-    ctx.beginPath(); ctx.arc(Math.cos(player.aimAngle) * 3, Math.sin(player.aimAngle) * 3, 6.5, 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
-    // Aim arm / weapon.
-    ctx.save(); ctx.translate(player.x, player.y); ctx.rotate(player.aimAngle);
-    if (player.weapon === 'pistol') {
-      ctx.fillStyle = '#191c21'; ctx.fillRect(10, -2, 15, 4);
-      if (player.muzzle > 0.3) {
-        ctx.fillStyle = 'rgba(255,190,60,0.95)';
-        ctx.beginPath(); ctx.moveTo(25, 0); ctx.lineTo(40, -5); ctx.lineTo(40, 5); ctx.fill();
-      }
-    } else if (player.punchTimer > 0.16) {
-      ctx.fillStyle = '#e8b08a'; ctx.beginPath(); ctx.arc(20, 0, 5, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.restore();
-    if (player.invulnerable > 0 && player.dodgeTimer <= 0) {
-      ctx.strokeStyle = 'rgba(120,220,255,0.6)'; ctx.beginPath(); ctx.arc(player.x, player.y, 17, 0, Math.PI * 2); ctx.stroke();
-    }
-  }
-
-  global.PalmeraPlayer = { create: createPlayer, update: updatePlayer, draw: drawPlayer, nearestCar: nearestCar, enterCar: enterCar, exitCar: exitCar, hurt: hurtPlayer };
-})(typeof window !== 'undefined' ? window : globalThis);
+  globalThis.PalmeraPlayer = { create: create };
+  globalThis.PLAYER = globalThis.PalmeraPlayer;
+})();

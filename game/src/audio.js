@@ -1,103 +1,154 @@
-// Palmera Heat - synthesized WebAudio sound, no audio files at all.
-// Every effect is a small oscillator / noise recipe. Fails silent when
-// the browser has not granted an AudioContext yet.
-(function (global) {
+// Palmera Heat - synthesized sound, no audio files.
+// Everything is built from oscillators and filtered noise at runtime:
+// a low bass-line loop for the strip, an engine hum that follows speed,
+// two-tone sirens, and short blips for punches, shots and pickups.
+// The context is created lazily on the first user gesture; until then
+// every call is a safe no-op, which also keeps headless runs silent.
+(function () {
   'use strict';
-  const AudioSys = {
-    ctx: null, muted: false, musicTimer: null, bassStep: 0,
-    engineOsc: null, engineGain: null, sirenOsc: null, sirenGain: null,
-    ensure: function () {
-      if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return true; }
-      try {
-        const AC = global.AudioContext || global.webkitAudioContext;
-        if (!AC) return false;
-        this.ctx = new AC(); return true;
-      } catch (err) { return false; }
-    },
-    tone: function (freq, duration, type, volume, slideTo) {
-      if (this.muted || !this.ensure()) return;
-      const ctx = this.ctx;
-      const osc = ctx.createOscillator(); const gain = ctx.createGain();
-      osc.type = type || 'square';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime);
-      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), ctx.currentTime + duration);
-      gain.gain.setValueAtTime(volume || 0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
-      osc.connect(gain); gain.connect(ctx.destination);
-      osc.start(); osc.stop(ctx.currentTime + duration);
-    },
-    noise: function (duration, volume, lowpass) {
-      if (this.muted || !this.ensure()) return;
-      const ctx = this.ctx;
-      const len = Math.max(1, Math.floor(ctx.sampleRate * duration));
-      const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-      const src = ctx.createBufferSource(); src.buffer = buffer;
-      const gain = ctx.createGain(); gain.gain.value = volume || 0.12;
-      let node = src;
-      if (lowpass) {
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'lowpass'; filter.frequency.value = lowpass;
-        src.connect(filter); node = filter;
-      }
-      node.connect(gain); gain.connect(ctx.destination); src.start();
-    },
-    punch: function () { this.noise(0.09, 0.16, 900); this.tone(120, 0.08, 'sine', 0.1, 55); },
-    gunshot: function () { this.noise(0.16, 0.22, 2600); this.tone(220, 0.1, 'sawtooth', 0.07, 60); },
-    pickup: function () { this.tone(660, 0.09, 'square', 0.06); const s = this; setTimeout(function () { s.tone(990, 0.12, 'square', 0.06); }, 70); },
-    cash: function () { this.tone(880, 0.08, 'triangle', 0.08); const s = this; setTimeout(function () { s.tone(1320, 0.14, 'triangle', 0.08); }, 80); },
-    crash: function () { this.noise(0.24, 0.2, 1200); },
-    door: function () { this.tone(180, 0.07, 'square', 0.05, 120); },
-    hurt: function () { this.tone(300, 0.12, 'sawtooth', 0.07, 140); },
-    startEngine: function () {
-      if (!this.ensure() || this.engineOsc) return;
-      const ctx = this.ctx;
-      this.engineOsc = ctx.createOscillator(); this.engineGain = ctx.createGain();
-      this.engineOsc.type = 'sawtooth'; this.engineOsc.frequency.value = 55;
-      this.engineGain.gain.value = 0;
-      this.engineOsc.connect(this.engineGain); this.engineGain.connect(ctx.destination);
-      this.engineOsc.start();
-    },
-    setEngine: function (ratio) {
-      if (!this.engineOsc || !this.ctx) return;
-      const target = this.muted ? 0 : 0.015 + Math.abs(ratio) * 0.05;
-      this.engineGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
-      this.engineOsc.frequency.setTargetAtTime(55 + Math.abs(ratio) * 95, this.ctx.currentTime, 0.08);
-    },
-    stopEngine: function () { if (this.engineOsc) { try { this.engineOsc.stop(); } catch (e) {} this.engineOsc = null; } },
-    setSiren: function (active) {
-      if (active && !this.sirenOsc && this.ensure()) {
-        const ctx = this.ctx;
-        this.sirenOsc = ctx.createOscillator(); this.sirenGain = ctx.createGain();
-        this.sirenOsc.type = 'triangle'; this.sirenGain.gain.value = 0;
-        this.sirenOsc.connect(this.sirenGain); this.sirenGain.connect(ctx.destination);
-        this.sirenOsc.start();
-      }
-      if (this.sirenOsc && this.ctx) {
-        const t = this.ctx.currentTime;
-        this.sirenGain.gain.setTargetAtTime(active && !this.muted ? 0.022 : 0, t, 0.2);
-        this.sirenOsc.frequency.setValueAtTime(720 + Math.sin(t * 5.2) * 190, t);
-      }
-      if (!active && this.sirenOsc) {
-        const osc = this.sirenOsc; this.sirenOsc = null;
-        setTimeout(function () { try { osc.stop(); } catch (e) {} }, 350);
-      }
-    },
-    startMusic: function () {
-      if (this.musicTimer) return;
-      const notes = [55, 55, 82.4, 55, 65.4, 55, 98, 73.4];
-      const self = this;
-      this.musicTimer = setInterval(function () {
-        if (self.muted) return;
-        const note = notes[self.bassStep % notes.length];
-        self.bassStep++;
-        self.tone(note, 0.32, 'triangle', 0.055);
-        if (self.bassStep % 4 === 0) self.tone(note * 4, 0.18, 'sine', 0.02);
-      }, 300);
-    },
-    stopMusic: function () { if (this.musicTimer) { clearInterval(this.musicTimer); this.musicTimer = null; } },
-    toggleMute: function () { this.muted = !this.muted; if (this.muted) this.setEngine(0); return this.muted; }
+
+  var ctx = null;
+  var master = null;
+  var muted = false;
+  var engineOsc = null;
+  var engineGain = null;
+  var sirenOsc = null;
+  var sirenGain = null;
+  var musicTimer = 0;
+  var musicStep = 0;
+
+  // A moody minor bass line, one bar of eighth notes, looping.
+  var BASS_LINE = [55, 0, 55, 65.41, 0, 55, 82.41, 73.42, 49, 0, 49, 58.27, 0, 98, 87.31, 73.42];
+
+  function ensureContext() {
+    if (ctx) {
+      if (ctx.state === 'suspended') ctx.resume();
+      return true;
+    }
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = muted ? 0 : 0.5;
+      master.connect(ctx.destination);
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function tone(freq, seconds, type, volume, slideTo) {
+    if (!ensureContext()) return;
+    var t = ctx.currentTime;
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = type || 'square';
+    osc.frequency.setValueAtTime(freq, t);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t + seconds);
+    gain.gain.setValueAtTime(volume || 0.16, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + seconds);
+    osc.connect(gain); gain.connect(master);
+    osc.start(t); osc.stop(t + seconds + 0.02);
+  }
+
+  function noiseBurst(seconds, volume, lowpass) {
+    if (!ensureContext()) return;
+    var t = ctx.currentTime;
+    var len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+    var buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    var data = buffer.getChannelData(0);
+    for (var i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    var src = ctx.createBufferSource();
+    src.buffer = buffer;
+    var filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = lowpass || 1200;
+    var gain = ctx.createGain();
+    gain.gain.value = volume || 0.2;
+    src.connect(filter); filter.connect(gain); gain.connect(master);
+    src.start(t);
+  }
+
+  function startEngine() {
+    if (!ensureContext() || engineOsc) return;
+    engineOsc = ctx.createOscillator();
+    engineGain = ctx.createGain();
+    engineOsc.type = 'sawtooth';
+    engineOsc.frequency.value = 62;
+    engineGain.gain.value = 0.0;
+    engineOsc.connect(engineGain); engineGain.connect(master);
+    engineOsc.start();
+  }
+
+  function setEngine(speedRatio, driving) {
+    if (!engineOsc) { if (driving) startEngine(); return; }
+    var target = driving ? 0.05 + Math.abs(speedRatio) * 0.07 : 0.0;
+    engineGain.gain.setTargetAtTime(target, ctx.currentTime, 0.08);
+    engineOsc.frequency.setTargetAtTime(58 + Math.abs(speedRatio) * 118, ctx.currentTime, 0.08);
+  }
+
+  function stopEngine() {
+    if (!engineOsc) return;
+    try { engineOsc.stop(); } catch (err) { /* already stopped */ }
+    engineOsc = null; engineGain = null;
+  }
+
+  function setSiren(active) {
+    if (active) {
+      if (!ensureContext() || sirenOsc) return;
+      sirenOsc = ctx.createOscillator();
+      sirenGain = ctx.createGain();
+      sirenOsc.type = 'triangle';
+      sirenGain.gain.value = 0.028;
+      sirenOsc.connect(sirenGain); sirenGain.connect(master);
+      sirenOsc.start();
+    } else if (sirenOsc) {
+      try { sirenOsc.stop(); } catch (err) { /* ignore */ }
+      sirenOsc = null; sirenGain = null;
+    }
+  }
+
+  function update(dt, state) {
+    if (sirenOsc && ctx) {
+      var phase = (ctx.currentTime * 1.4) % 1;
+      sirenOsc.frequency.value = phase < 0.5 ? 660 : 880;
+    }
+    if (!state || state.mode !== 'playing' || muted) return;
+    musicTimer -= dt;
+    if (musicTimer <= 0) {
+      musicTimer = 0.21;
+      var note = BASS_LINE[musicStep % BASS_LINE.length];
+      musicStep++;
+      if (note) tone(note, 0.19, 'triangle', state.driving ? 0.10 : 0.07);
+    }
+  }
+
+  function toggleMute() {
+    muted = !muted;
+    if (master && ctx) master.gain.setTargetAtTime(muted ? 0 : 0.5, ctx.currentTime, 0.03);
+    return muted;
+  }
+
+  globalThis.PalmeraAudio = {
+    unlock: ensureContext,
+    punch: function () { noiseBurst(0.08, 0.22, 700); tone(120, 0.07, 'sine', 0.18, 55); },
+    swing: function () { noiseBurst(0.05, 0.07, 2400); },
+    shot: function () { noiseBurst(0.13, 0.3, 3200); tone(190, 0.09, 'square', 0.14, 60); },
+    dryFire: function () { tone(880, 0.04, 'square', 0.06); },
+    pickup: function () { tone(660, 0.09, 'sine', 0.14); setTimeout(function () { tone(990, 0.12, 'sine', 0.14); }, 70); },
+    cash: function () { tone(523, 0.08, 'sine', 0.13); setTimeout(function () { tone(784, 0.14, 'sine', 0.13); }, 80); },
+    crash: function () { noiseBurst(0.2, 0.3, 900); tone(84, 0.18, 'sine', 0.2, 40); },
+    door: function () { tone(240, 0.06, 'square', 0.08, 170); },
+    horn: function () { tone(392, 0.22, 'square', 0.12); tone(330, 0.22, 'square', 0.1); },
+    hurt: function () { tone(150, 0.12, 'sawtooth', 0.13, 80); },
+    objective: function () { tone(440, 0.1, 'sine', 0.12); setTimeout(function () { tone(587, 0.16, 'sine', 0.12); }, 95); },
+    setEngine: setEngine,
+    stopEngine: stopEngine,
+    setSiren: setSiren,
+    update: update,
+    toggleMute: toggleMute,
+    isMuted: function () { return muted; }
   };
-  global.PalmeraAudio = AudioSys;
-})(typeof window !== 'undefined' ? window : globalThis);
+  globalThis.SND = globalThis.PalmeraAudio;
+})();

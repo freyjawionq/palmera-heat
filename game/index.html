@@ -3,15 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Palmera Heat - a neon coastal open-world crime game in the browser. Steal cars, run jobs for Marisol Vega, dodge Palmera PD.">
-<title>Palmera Heat</title>
+<meta name="description" content="Palmera Heat: an original top-down open-world crime game in a neon coastal city. Steal cars, work six story jobs for fixer Marisol Vega, run taxi fares and outrun a five-star wanted system.">
+<meta name="theme-color" content="#0b0e14">
+<title>Palmera Heat - a neon coastal crime game</title>
 <style>
-  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #10131c; }
-  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #07090f; overflow: hidden; }
+  #game { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  #fallback {
+    position: fixed; inset: auto 12px 12px auto; color: #9fb4c8;
+    font: 12px system-ui, sans-serif; pointer-events: none; opacity: 0.7;
+  }
 </style>
 </head>
 <body>
-<canvas id="game"></canvas>
+<noscript><p style="color:#f2f2f2;font:16px system-ui,sans-serif;padding:24px">Palmera Heat needs JavaScript enabled - the whole city is drawn and simulated in your browser.</p></noscript>
+<canvas id="game" width="1280" height="800"></canvas>
+<div id="fallback">Palmera Heat - WASD move, mouse aim, E interact, Enter start</div>
 <script src="src/utils.js"></script>
 <script src="src/config.js"></script>
 <script src="src/audio.js"></script>

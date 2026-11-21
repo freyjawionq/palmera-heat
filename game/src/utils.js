@@ -1,60 +1,147 @@
-// Palmera Heat - small pure helpers shared by every system.
-// Kept dependency-free so the same file can be exercised by node tests.
-(function (global) {
+// Palmera Heat - shared helpers.
+// Small pure functions live here so the rest of the game (and the test
+// suite) can lean on one well-tested vocabulary instead of re-inventing
+// clamps, distances and pair bookkeeping in every system.
+(function () {
   'use strict';
-  function clamp(value, lo, hi) { if (value < lo) return lo; if (value > hi) return hi; return value; }
-  function lerp(a, b, t) { return a + (b - a) * clamp(t, 0, 1); }
-  function distance(ax, ay, bx, by) { const dx = bx - ax; const dy = by - ay; return Math.sqrt(dx * dx + dy * dy); }
-  function distanceSquared(ax, ay, bx, by) { const dx = bx - ax; const dy = by - ay; return dx * dx + dy * dy; }
-  function angleTo(ax, ay, bx, by) { return Math.atan2(by - ay, bx - ax); }
-  function angleLerp(a, b, t) {
-    let diff = (b - a) % (Math.PI * 2);
-    if (diff > Math.PI) diff -= Math.PI * 2;
-    if (diff < -Math.PI) diff += Math.PI * 2;
-    return a + diff * clamp(t, 0, 1);
+
+  function clamp(value, lo, hi) {
+    if (value < lo) return lo;
+    if (value > hi) return hi;
+    return value;
   }
-  function rand(min, max) { return min + Math.random() * (max - min); }
-  function randInt(min, max) { return Math.floor(rand(min, max + 1)); }
-  function choice(list) { return list[Math.floor(Math.random() * list.length)]; }
-  // Stable key for an unordered pair of entity ids. The collision pass
-  // uses this so a pair of cars can only be billed damage once a frame,
-  // no matter which order the two ids are visited in.
+
+  function lerp(a, b, t) {
+    return a + (b - a) * clamp(t, 0, 1);
+  }
+
+  function distance(x1, y1, x2, y2) {
+    var dx = x2 - x1;
+    var dy = y2 - y1;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function distanceSq(x1, y1, x2, y2) {
+    var dx = x2 - x1;
+    var dy = y2 - y1;
+    return dx * dx + dy * dy;
+  }
+
+  function angleTo(x1, y1, x2, y2) {
+    return Math.atan2(y2 - y1, x2 - x1);
+  }
+
+  // Shortest signed turn from one heading to another, in (-PI, PI].
+  function angleDelta(from, to) {
+    var d = (to - from) % (Math.PI * 2);
+    if (d > Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+
+  function turnToward(current, target, maxStep) {
+    var d = angleDelta(current, target);
+    if (Math.abs(d) <= maxStep) return target;
+    return current + Math.sign(d) * maxStep;
+  }
+
+  function randRange(rng, lo, hi) {
+    return lo + rng() * (hi - lo);
+  }
+
+  function randInt(rng, lo, hi) {
+    return Math.floor(randRange(rng, lo, hi + 1));
+  }
+
+  function pick(rng, list) {
+    return list[Math.floor(rng() * list.length) % list.length];
+  }
+
+  // Deterministic PRNG so a given city seed always builds the same town.
+  function mulberry32(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Order-independent key for an unordered pair of entity ids. Crash
+  // billing uses this so car A hitting car B and car B hitting car A in
+  // the same frame collapse into a single charge.
   function pairKey(idA, idB) {
-    const lo = Math.min(idA, idB); const hi = Math.max(idA, idB);
-    return lo + ':' + hi;
+    return idA < idB ? idA + '|' + idB : idB + '|' + idA;
   }
-  // Tiny per-frame dedupe set built on pairKey.
+
+  // A tiny per-frame dedupe set. Call beginFrame() once per tick, then
+  // claim(key) returns true only for the first claim of that key.
   function createPairDedupe() {
-    const seen = new Set();
+    var seen = new Set();
     return {
-      seen: seen,
-      reset: function () { seen.clear(); },
-      claim: function (idA, idB) {
-        const key = pairKey(idA, idB);
+      beginFrame: function () { seen.clear(); },
+      claim: function (key) {
         if (seen.has(key)) return false;
-        seen.add(key); return true;
+        seen.add(key);
+        return true;
       },
-      has: function (idA, idB) { return seen.has(pairKey(idA, idB)); },
+      has: function (key) { return seen.has(key); },
       size: function () { return seen.size; }
     };
   }
-  function circleHit(ax, ay, ar, bx, by, br) { return distanceSquared(ax, ay, bx, by) < (ar + br) * (ar + br); }
-  function pointInRect(x, y, rect) { return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h; }
-  function formatCash(amount) { return '$' + Math.floor(amount).toLocaleString('en-US'); }
-  function formatClock(hourFloat) {
-    const h = Math.floor(hourFloat) % 24;
-    const m = Math.floor((hourFloat - Math.floor(hourFloat)) * 60);
-    const suffix = h >= 12 ? 'PM' : 'AM';
-    const h12 = h % 12 === 0 ? 12 : h % 12;
-    return h12 + ':' + String(m).padStart(2, '0') + ' ' + suffix;
+
+  // Game clock: minutes since midnight -> "HH:MM" for the HUD.
+  function formatClock(totalMinutes) {
+    var m = ((Math.floor(totalMinutes) % 1440) + 1440) % 1440;
+    var hh = Math.floor(m / 60);
+    var mm = m % 60;
+    return (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
   }
-  const api = {
-    clamp: clamp, lerp: lerp, distance: distance, distanceSquared: distanceSquared,
-    angleTo: angleTo, angleLerp: angleLerp, rand: rand, randInt: randInt, choice: choice,
-    pairKey: pairKey, createPairDedupe: createPairDedupe, circleHit: circleHit,
-    pointInRect: pointInRect, formatCash: formatCash, formatClock: formatClock
+
+  function formatCash(amount) {
+    var n = Math.round(amount);
+    var sign = n < 0 ? '-' : '';
+    var digits = String(Math.abs(n));
+    var out = '';
+    while (digits.length > 3) {
+      out = ',' + digits.slice(-3) + out;
+      digits = digits.slice(0, -3);
+    }
+    return sign + '$' + digits + out;
+  }
+
+  function rectsOverlap(a, b) {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  }
+
+  function circleRectHit(cx, cy, r, rect) {
+    var nx = clamp(cx, rect.x, rect.x + rect.w);
+    var ny = clamp(cy, rect.y, rect.y + rect.h);
+    return distanceSq(cx, cy, nx, ny) <= r * r;
+  }
+
+  var api = {
+    clamp: clamp,
+    lerp: lerp,
+    distance: distance,
+    distanceSq: distanceSq,
+    angleTo: angleTo,
+    angleDelta: angleDelta,
+    turnToward: turnToward,
+    randRange: randRange,
+    randInt: randInt,
+    pick: pick,
+    mulberry32: mulberry32,
+    pairKey: pairKey,
+    createPairDedupe: createPairDedupe,
+    formatClock: formatClock,
+    formatCash: formatCash,
+    rectsOverlap: rectsOverlap,
+    circleRectHit: circleRectHit
   };
-  global.PalmeraUtils = api;
-  global.clamp = clamp; global.lerp = lerp; global.dist = distance;
-  global.pairKey = pairKey; global.createPairDedupe = createPairDedupe;
-})(typeof window !== 'undefined' ? window : globalThis);
+
+  globalThis.PalmeraUtils = api;
+  // Friendly short alias used across the classic scripts.
+  globalThis.U = api;
+})();
