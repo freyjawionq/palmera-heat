@@ -1,373 +1,150 @@
-// vehicles.js — every car in Palmera: the models, the traffic that drives
-// them, parked cars, the one-off Azure GT, and the shared driving physics
-// the player and the police both use.
+// Palmera Heat - vehicles: traffic AI, the parked azure car, drawing.
+// Cars follow the road grid, pick a new heading at intersections, and
+// brake for the car ahead. Collisions are billed once per pair per
+// frame by the caller through the utils dedupe set.
+(function (global) {
+  'use strict';
+  const U = global.PalmeraUtils;
+  const C = global.PalmeraConfig;
+  let nextId = 1;
 
-import { ROAD, PITCH, WORLD_W, WORLD_H } from './config.js';
-import { makeRng, pick, randRange, clamp, turnToward, angleTo, dist, resolveCircleRect } from './utils.js';
-import { city, streetCenterX, streetCenterY, isWater } from './city.js';
-
-export const CAR_TYPES = {
-  sedan:  { len: 46, wid: 23, accel: 130, maxSpeed: 215, grip: 3.4, colors: ['#b8bcc4', '#7a4a3d', '#3d5a7a', '#4a7a4f', '#8a8f3d', '#5d4a7a', '#c46a8a', '#3f7d78'] },
-  taxi:   { len: 46, wid: 23, accel: 130, maxSpeed: 215, grip: 3.4, colors: ['#e8b62a'] },
-  sport:  { len: 47, wid: 23, accel: 205, maxSpeed: 330, grip: 4.1, colors: ['#b03a3a', '#2a6ab0', '#e07b28', '#dedede', '#7a2f8a', '#1f8a6e'] },
-  muscle: { len: 48, wid: 24, accel: 180, maxSpeed: 295, grip: 3.6, colors: ['#2e2e38', '#6e2a2a', '#2a4a6e', '#54401e'] },
-  van:    { len: 54, wid: 27, accel: 100, maxSpeed: 175, grip: 2.9, colors: ['#c9c9c9', '#7a8a99', '#998a7a', '#6e7a5d'] },
-  truck:  { len: 60, wid: 29, accel: 85, maxSpeed: 155, grip: 2.7, colors: ['#8a4a2a', '#4a6e4a', '#5d5d6e', '#7a3d55'] },
-  pickup: { len: 52, wid: 25, accel: 120, maxSpeed: 200, grip: 3.1, colors: ['#a33f2a', '#2a5a7a', '#c9c9c9', '#3d6e3d', '#8a6a2a'] },
-  convertible: { len: 45, wid: 23, accel: 175, maxSpeed: 285, grip: 3.9, colors: ['#e85d8a', '#f2e3c9', '#29b7e8', '#e8b62a'] },
-};
-
-// Weighted spawn table: sedans are the city's bread and butter.
-export const TRAFFIC_MIX = ['sedan', 'sedan', 'sedan', 'sedan', 'taxi', 'van', 'sport', 'muscle', 'truck', 'pickup', 'convertible'];
-export const PARKED_MIX = ['sedan', 'sedan', 'taxi', 'van', 'sport', 'muscle', 'truck', 'pickup', 'convertible'];
-
-let nextCarId = 1;
-
-export function makeCar(type, x, y, angle, color) {
-  const spec = CAR_TYPES[type];
-  return {
-    id: nextCarId++, type, spec,
-    x, y, angle, speed: 0,
-    len: spec.len, wid: spec.wid,
-    color: color || '#888888',
-    hp: 100, driver: 'traffic', isPolice: false, isAzure: false,
-    dirX: Math.round(Math.cos(angle)), dirY: Math.round(Math.sin(angle)),
-    target: null, brake: 0, honkAt: 0, dead: false, smokeAt: 0,
-    indicator: 0, // -1 left, 1 right, set briefly before a turn
-  };
-}
-
-export const traffic = { cars: [], parked: [] };
-
-export function spawnParkedCars() {
-  const rng = makeRng(777);
-  traffic.parked.length = 0;
-  for (let n = 0; n < 96; n++) {
-    // Park along a random street edge, facing along the street.
-    const vertical = rng() < 0.5;
-    const i = Math.floor(rng() * 24), j = Math.floor(rng() * 17);
-    let x, y, angle;
-    if (vertical) {
-      x = streetCenterX(i) + (rng() < 0.5 ? -ROAD / 2 + 4 : ROAD / 2 - 4);
-      y = streetCenterY(j) + randRange(rng, 30, PITCH - 30);
-      angle = rng() < 0.5 ? -Math.PI / 2 : Math.PI / 2;
-    } else {
-      x = streetCenterX(i) + randRange(rng, 30, PITCH - 30);
-      y = streetCenterY(j) + (rng() < 0.5 ? -ROAD / 2 + 4 : ROAD / 2 - 4);
-      angle = rng() < 0.5 ? Math.PI : 0;
-    }
-    if (isWater(x, y)) continue;
-    const car = makeCar(pick(rng, PARKED_MIX), x, y, angle, null);
-    car.color = pick(rng, car.spec.colors);
-    car.driver = 'parked';
-    car.speed = 0;
-    traffic.parked.push(car);
-  }
-  // The one-off Azure GT waits on the Azure Motors forecourt.
-  const spot = city.landmarks.showroom;
-  if (spot) {
-    const gt = makeCar('sport', spot.door.x + 26, spot.door.y + 30, Math.PI / 2, '#29b7e8');
-    gt.isAzure = true;
-    gt.driver = 'parked';
-    gt.hp = 100;
-    traffic.parked.push(gt);
-  }
-}
-
-// The waypoint a traffic car steers for: the next intersection in its
-// current direction, offset onto the right-hand lane.
-function nextTarget(car) {
-  const lane = ROAD / 4;
-  const cx = car.x + car.dirX * PITCH, cy = car.y + car.dirY * PITCH;
-  const ix = Math.round((cx - ROAD / 2) / PITCH), iy = Math.round((cy - ROAD / 2) / PITCH);
-  const gx = streetCenterX(clamp(ix, 0, 26)), gy = streetCenterY(clamp(iy, 0, 19));
-  // Right-hand traffic: offset perpendicular to travel, to the right.
-  const ox = car.dirY * lane, oy = -car.dirX * lane;
-  // World edges turn the car around instead of leaving Palmera.
-  if ((car.dirX > 0 && gx >= WORLD_W - PITCH) || (car.dirX < 0 && gx <= PITCH) ||
-      (car.dirY > 0 && gy >= WORLD_H - PITCH) || (car.dirY < 0 && gy <= PITCH)) {
-    car.dirX = -car.dirX; car.dirY = -car.dirY;
-    return nextTarget(car);
-  }
-  car.target = { x: gx + ox, y: gy + oy };
-  return car.target;
-}
-
-function chooseTurn(car, rng) {
-  const r = rng();
-  car.indicator = 0;
-  if (r < 0.55) return; // straight on
-  const left = { x: car.dirY, y: -car.dirX };
-  const right = { x: -car.dirY, y: car.dirX };
-  const pickDir = r < 0.78 ? left : right;
-  // Do not turn into the bay or off the map edge.
-  const nx = car.x + pickDir.x * PITCH * 1.5, ny = car.y + pickDir.y * PITCH * 1.5;
-  if (nx < PITCH || ny < PITCH || nx > WORLD_W - PITCH || ny > WORLD_H - PITCH || isWater(nx, ny)) return;
-  car.dirX = pickDir.x; car.dirY = pickDir.y;
-  car.indicator = pickDir === left ? -1 : 1;
-}
-
-const trafficRng = makeRng(4242);
-
-export function updateTraffic(dt, focus, events) {
-  // Keep a living ring of traffic around the focus point.
-  const want = 15;
-  const near = traffic.cars.filter(c => !c.dead && dist(c.x, c.y, focus.x, focus.y) < 1250);
-  traffic.cars = near;
-  let guard = 0;
-  while (traffic.cars.length < want && guard++ < 30) {
-    const a = trafficRng() * Math.PI * 2, r = randRange(trafficRng, 620, 980);
-    const x = clamp(focus.x + Math.cos(a) * r, 60, WORLD_W - 60);
-    const y = clamp(focus.y + Math.sin(a) * r, 60, WORLD_H - 60);
-    if (isWater(x, y)) continue;
-    // Snap onto the nearest street, in a lane, facing along it.
-    const vertical = trafficRng() < 0.5;
-    const dir = trafficRng() < 0.5 ? 1 : -1;
-    const car = makeCar(pick(trafficRng, TRAFFIC_MIX), x, y, 0, null);
-    car.color = pick(trafficRng, car.spec.colors);
-    if (vertical) {
-      const i = clamp(Math.round((x - ROAD / 2) / PITCH), 0, 26);
-      car.x = streetCenterX(i) + dir * (ROAD / 4);
-      car.dirX = 0; car.dirY = dir;
-    } else {
-      const j = clamp(Math.round((y - ROAD / 2) / PITCH), 0, 19);
-      car.y = streetCenterY(j) - dir * (ROAD / 4);
-      car.dirX = dir; car.dirY = 0;
-    }
-    car.angle = Math.atan2(car.dirY, car.dirX);
-    nextTarget(car);
-    traffic.cars.push(car);
+  function makeCar(type, x, y, angle, color) {
+    const spec = C.vehicleTypes[type];
+    return {
+      id: nextId++, type: type, x: x, y: y, angle: angle || 0,
+      speed: 0, w: spec.w, h: spec.h, color: color || U.choice(C.vehicleColors),
+      topSpeed: spec.topSpeed, accel: spec.accel, grip: spec.grip,
+      health: 100, driver: 'traffic', steer: 0, brakeLight: 0,
+      turnCooldown: 0, skid: [], hornTimer: U.rand(4, 14)
+    };
   }
 
-  for (const car of traffic.cars) {
-    if (car.dead) continue;
-    if (!car.target) nextTarget(car);
-    const d = dist(car.x, car.y, car.target.x, car.target.y);
-    if (d < 42) { chooseTurn(car, trafficRng); nextTarget(car); }
-    // Slow for anything solid ahead: another car, the player's car, a wreck.
-    // A long blockage earns a honk, surfaced as an event for the sound bank.
-    let desired = car.spec.maxSpeed * 0.52;
-    let blocked = false;
-    for (const other of allCars()) {
-      if (other === car || other.driver === 'parked') continue;
-      const ahead = (other.x - car.x) * Math.cos(car.angle) + (other.y - car.y) * Math.sin(car.angle);
-      const side = Math.abs((other.x - car.x) * -Math.sin(car.angle) + (other.y - car.y) * Math.cos(car.angle));
-      if (ahead > 0 && ahead < 74 && side < 20) { desired = Math.min(desired, other.speed * 0.9); if (ahead < 40) { desired = 0; blocked = true; } }
-    }
-    if (blocked && Math.abs(car.speed) < 6) {
-      car.honkAt -= dt;
-      if (car.honkAt <= 0) {
-        car.honkAt = randRange(trafficRng, 2.5, 6);
-        if (events && dist(car.x, car.y, focus.x, focus.y) < 520) events.push({ kind: 'honk', x: car.x, y: car.y });
+  function nearestRoadAxis(car) {
+    // Snap logic: if closer to an avenue, travel vertically, else horizontally.
+    let bestA = C.avenues[0], bestAD = Infinity;
+    for (const a of C.avenues) { const d = Math.abs(car.x - a); if (d < bestAD) { bestAD = d; bestA = a; } }
+    let bestS = C.streets[0], bestSD = Infinity;
+    for (const s of C.streets) { const d = Math.abs(car.y - s); if (d < bestSD) { bestSD = d; bestS = s; } }
+    return { avenue: bestA, street: bestS, avenueDist: bestAD, streetDist: bestSD };
+  }
+
+  function spawnTraffic(city) {
+    const cars = [];
+    const types = ['sedan', 'taxi', 'sedan', 'pickup', 'convertible', 'sports', 'taxi'];
+    for (let i = 0; i < C.traffic.count; i++) {
+      const vertical = Math.random() > 0.5;
+      let x, y, angle;
+      if (vertical) {
+        const a = U.choice(C.avenues); const dir = Math.random() > 0.5 ? 1 : -1;
+        x = a + dir * 26; y = U.rand(200, 2100); angle = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+      } else {
+        const s = U.choice(C.streets); const dir = Math.random() > 0.5 ? 1 : -1;
+        y = s + (dir > 0 ? -26 : 26); x = U.rand(200, 3400); angle = dir > 0 ? 0 : Math.PI;
       }
+      const car = makeCar(types[i % types.length], x, y, angle);
+      car.speed = U.rand(70, 130);
+      cars.push(car);
     }
-    stepCar(car, { throttle: car.speed < desired ? 0.75 : 0, brake: car.speed > desired + 8, steer: 0 }, dt, true);
-    // Steer along the lane toward the waypoint (traffic follows its target).
-    const wantAngle = angleTo(car.x, car.y, car.target.x, car.target.y);
-    car.angle = turnToward(car.angle, wantAngle, (1.6 - Math.min(1.1, Math.abs(car.speed) / 320)) * dt);
-    car.x += Math.cos(car.angle) * car.speed * dt;
-    car.y += Math.sin(car.angle) * car.speed * dt;
-    collideCarWithWorld(car, events, false);
+    // The one distinctive azure sports car, parked by the showroom door.
+    const door = city.landmarks.showroom.door;
+    const azure = makeCar('sports', door.x + 130, door.y + 33, 0, C.azureColor);
+    azure.parked = true; azure.isAzure = true; azure.speed = 0;
+    cars.push(azure);
+    return { cars: cars, azure: azure };
   }
-}
 
-export function allCars() {
-  return traffic.cars.concat(traffic.parked);
-}
-
-// Shared car physics: throttle/brake/steer in, speed and heading out.
-// Position is integrated by the caller where traffic needs its own path,
-// or here for the player and police via integrate = true.
-export function stepCar(car, input, dt, aiDriven) {
-  const spec = car.spec;
-  if (input.throttle > 0) car.speed += spec.accel * input.throttle * dt;
-  if (input.brake) {
-    if (car.speed > 12) car.speed -= 320 * dt;
-    else car.speed = Math.max(-spec.maxSpeed * 0.32, car.speed - spec.accel * 0.7 * dt);
-  }
-  if (!input.throttle && !input.brake) {
-    car.speed -= car.speed * 0.55 * dt;
-    if (Math.abs(car.speed) < 2) car.speed = 0;
-  }
-  car.speed = clamp(car.speed, -spec.maxSpeed * 0.35, spec.maxSpeed * (input.boost ? 1.18 : 1));
-  if (!aiDriven) {
-    const steerPower = clamp(Math.abs(car.speed) / 130, 0, 1) * 2.35;
-    car.angle += input.steer * steerPower * dt * (car.speed < 0 ? -1 : 1);
-    car.x += Math.cos(car.angle) * car.speed * dt;
-    car.y += Math.sin(car.angle) * car.speed * dt;
-  }
-  car.x = clamp(car.x, 24, WORLD_W - 24);
-  car.y = clamp(car.y, 24, WORLD_H - 24);
-}
-
-// Two circles stand in for the car's body in every collision test.
-export function carCircles(car) {
-  const c = Math.cos(car.angle), s = Math.sin(car.angle);
-  const off = car.len * 0.26, r = car.wid * 0.62;
-  return [
-    { x: car.x + c * off, y: car.y + s * off, r },
-    { x: car.x - c * off, y: car.y - s * off, r },
-  ];
-}
-
-export function collideCarWithWorld(car, events, isPlayerCar) {
-  for (const circle of carCircles(car)) {
-    for (const solid of city.solids) {
-      if (Math.abs(solid.x + solid.w / 2 - circle.x) > 130 || Math.abs(solid.y + solid.h / 2 - circle.y) > 130) continue;
-      const [nx, ny] = resolveCircleRect(circle.x, circle.y, circle.r, solid);
-      if (nx !== circle.x || ny !== circle.y) {
-        const dx = nx - circle.x, dy = ny - circle.y;
-        car.x += dx; car.y += dy;
-        circle.x += dx; circle.y += dy;
-        if (Math.abs(car.speed) > 55) {
-          car.hp -= Math.abs(car.speed) * 0.055;
-          if (events) events.push({ kind: 'crash', hard: Math.abs(car.speed) > 130, car, player: isPlayerCar });
-        }
-        car.speed *= 0.42;
+  function updateTraffic(cars, dt, playerCar) {
+    for (const car of cars) {
+      if (car.parked || car.driver === 'player' || car.driver === 'police') continue;
+      car.turnCooldown -= dt;
+      const axis = nearestRoadAxis(car);
+      const atCrossing = axis.avenueDist < 60 && axis.streetDist < 60;
+      if (atCrossing && car.turnCooldown <= 0 && Math.random() < 0.012) {
+        const turns = [0, Math.PI / 2, -Math.PI / 2];
+        car.angle += U.choice(turns);
+        car.turnCooldown = 2.2;
       }
-    }
-  }
-  // Car-to-car: push apart and trade a little speed and paint. Traffic
-  // slides past parked cars at the kerb without shoving them.
-  for (const other of allCars()) {
-    if (other === car) continue;
-    if (car.driver === 'traffic' && other.driver === 'parked') continue;
-    // One contact, one charge: the two body circles can overlap in up to
-    // four combinations, but that is a single bump, so only the first hard
-    // overlap of this pair in this call bills hp and raises the crash
-    // event. Separation and the speed trade below still run per overlap.
-    let billed = false;
-    for (const a of carCircles(car)) {
-      for (const b of carCircles(other)) {
-        const d = dist(a.x, a.y, b.x, b.y);
-        const min = a.r + b.r;
-        if (d > 0.01 && d < min) {
-          const push = (min - d) / 2;
-          const ux = (a.x - b.x) / d, uy = (a.y - b.y) / d;
-          car.x += ux * push; car.y += uy * push;
-          if (other.driver !== 'parked') { other.x -= ux * push; other.y -= uy * push; }
-          const impact = Math.abs(car.speed - other.speed);
-          if (impact > 60 && !billed) {
-            billed = true;
-            car.hp -= impact * 0.05; other.hp -= impact * 0.04;
-            if (events) events.push({ kind: 'crash', hard: impact > 130, car, other, player: isPlayerCar });
-          }
-          car.speed *= 0.72;
-        }
+      // Lane keeping: ease toward the correct side of the road.
+      const movingVertical = Math.abs(Math.sin(car.angle)) > 0.7;
+      if (movingVertical) {
+        const dir = Math.sin(car.angle) > 0 ? 1 : -1;
+        const targetX = axis.avenue + dir * 26;
+        car.angle += U.clamp((targetX - car.x) * 0.002, -0.02, 0.02);
+      } else {
+        const dir = Math.cos(car.angle) > 0 ? 1 : -1;
+        const targetY = axis.street - dir * 26;
+        car.angle += U.clamp((targetY - car.y) * 0.002, -0.02, 0.02);
       }
+      // Brake for a car ahead, accelerate otherwise.
+      let want = C.traffic.cruiseSpeed;
+      for (const other of cars) {
+        if (other === car) continue;
+        const aheadX = car.x + Math.cos(car.angle) * 58;
+        const aheadY = car.y + Math.sin(car.angle) * 58;
+        if (U.distance(aheadX, aheadY, other.x, other.y) < 34) want = Math.min(want, other.speed * 0.7);
+      }
+      if (playerCar && U.distance(car.x, car.y, playerCar.x, playerCar.y) < 70) want = Math.min(want, 60);
+      car.brakeLight = want < car.speed ? 1 : Math.max(0, car.brakeLight - dt * 4);
+      car.speed += U.clamp(want - car.speed, -260 * dt, car.accel * 0.55 * dt);
+      car.x += Math.cos(car.angle) * car.speed * dt;
+      car.y += Math.sin(car.angle) * car.speed * dt;
+      car.x = U.clamp(car.x, 60, C.world.width - 60);
+      car.y = U.clamp(car.y, 60, C.beachY - 30);
+      car.hornTimer -= dt;
+      if (car.hornTimer < 0) car.hornTimer = U.rand(6, 18);
+      if (Math.abs(car.speed) > 190) {
+        car.skid.push({ x: car.x, y: car.y, life: 2.4 });
+        if (car.skid.length > 22) car.skid.shift();
+      }
+      for (const s of car.skid) s.life -= dt;
+      car.skid = car.skid.filter(function (s) { return s.life > 0; });
     }
   }
-  if (car.hp <= 0 && !car.dead) { car.dead = true; car.speed = 0; }
-}
 
-export function drawCar(ctx, car, cam, night, timeMs) {
-  const x = car.x - cam.x, y = car.y - cam.y;
-  if (x < -90 || y < -90 || x > ctx.canvas.width + 90 || y > ctx.canvas.height + 90) return;
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(car.angle);
-  const L = car.len, W = car.wid;
-  // Shadow, body, cabin, glass.
-  ctx.fillStyle = 'rgba(8,8,16,0.35)';
-  ctx.fillRect(-L / 2 + 3, -W / 2 + 4, L, W);
-  ctx.fillStyle = car.dead ? '#3a3a40' : car.color;
-  roundRect(ctx, -L / 2, -W / 2, L, W, 6); ctx.fill();
-  // A two-tone roof stripe on the sportier shapes.
-  if (car.type === 'sport' || car.type === 'muscle') {
-    ctx.fillStyle = 'rgba(255,255,255,0.28)';
-    ctx.fillRect(-L / 2 + 4, -2.4, L - 8, 4.8);
-  }
-  ctx.fillStyle = 'rgba(255,255,255,0.20)';
-  roundRect(ctx, -L / 2 + 3, -W / 2 + 2, L - 6, 4, 3); ctx.fill();
-  if (car.type === 'convertible') {
-    // Open top: seats and a folded hood instead of a glass cabin.
-    ctx.fillStyle = '#2c2018';
-    roundRect(ctx, -L * 0.16, -W / 2 + 3, L * 0.4, W - 6, 3); ctx.fill();
-    ctx.fillStyle = '#e0b08a';
-    ctx.beginPath(); ctx.arc(-L * 0.02, 0, 3.6, 0, Math.PI * 2); ctx.fill();
-  } else if (car.type === 'pickup') {
-    ctx.fillStyle = '#1d2733';
-    roundRect(ctx, L * 0.08, -W / 2 + 3, L * 0.24, W - 6, 3); ctx.fill();
-    ctx.fillStyle = 'rgba(0,0,0,0.28)';
-    ctx.fillRect(-L / 2 + 4, -W / 2 + 4, L * 0.3, W - 8);
-  } else if (car.type === 'van' || car.type === 'truck') {
-    ctx.fillStyle = '#1d2733';
-    roundRect(ctx, L * 0.3, -W / 2 + 4, L * 0.14, W - 8, 2); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.14)';
-    ctx.fillRect(-L / 2 + 5, -W / 2 + 5, L * 0.5, W - 10);
-  } else {
-    ctx.fillStyle = '#1d2733';
-    roundRect(ctx, -L * 0.08, -W / 2 + 3, L * 0.3, W - 6, 3); ctx.fill();
-    ctx.fillStyle = '#26313f';
-    roundRect(ctx, L * 0.26, -W / 2 + 4, L * 0.12, W - 8, 2); ctx.fill();
-  }
-  // Wheels.
-  ctx.fillStyle = '#101014';
-  for (const [wx, wy] of [[-L / 2 + 8, -W / 2 - 2], [L / 2 - 10, -W / 2 - 2], [-L / 2 + 8, W / 2 - 3], [L / 2 - 10, W / 2 - 3]]) {
-    ctx.fillRect(wx, wy, 9, 5);
-  }
-  // Brake lights flare while the car sheds speed; indicators blink a turn.
-  if (!car.dead && car.speed > 4) {
-    // (moving: tail lights dim)
-    ctx.fillStyle = 'rgba(255,60,60,0.55)';
-    ctx.fillRect(-L / 2, -W / 2 + 2, 2.6, 5); ctx.fillRect(-L / 2, W / 2 - 7, 2.6, 5);
-  }
-  if (car.indicator !== 0 && Math.floor(timeMs / 420) % 2 === 0) {
-    ctx.fillStyle = '#ffb02e';
-    const iy = car.indicator < 0 ? -W / 2 - 1 : W / 2 - 3;
-    ctx.fillRect(L / 2 - 4, iy, 4, 4); ctx.fillRect(-L / 2, iy, 4, 4);
-  }
-  if (car.type === 'taxi') {
-    ctx.fillStyle = '#14141c';
-    ctx.fillRect(-6, -5, 12, 10);
-    ctx.fillStyle = '#ffd23d';
-    ctx.font = 'bold 7px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('TAXI', 0, 2.5);
-  }
-  if (car.isPolice) {
-    ctx.fillStyle = '#f2f2f2';
-    roundRect(ctx, -L * 0.12, -W / 2 + 3, L * 0.34, W - 6, 3); ctx.fill();
-    ctx.fillStyle = '#141c2e';
-    ctx.font = 'bold 6.5px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('PD', 1, 2.4);
-    const flash = Math.floor(timeMs / 280) % 2 === 0;
-    ctx.fillStyle = flash ? '#ff4444' : '#4444ff';
-    ctx.fillRect(-5, -W / 2 + 2, 10, 4);
-    ctx.fillStyle = flash ? '#4444ff' : '#ff4444';
-    ctx.fillRect(-5, W / 2 - 6, 10, 4);
-    if (night > 0.3) {
-      ctx.fillStyle = flash ? 'rgba(255,68,68,0.16)' : 'rgba(68,68,255,0.16)';
-      ctx.beginPath(); ctx.arc(0, 0, 44, 0, Math.PI * 2); ctx.fill();
+  function drawCar(ctx, car, hour) {
+    const night = hour < 6 || hour > 18.2;
+    // Skid marks first, under the body.
+    ctx.fillStyle = 'rgba(12,12,14,0.4)';
+    for (const s of car.skid) ctx.fillRect(s.x - 3, s.y - 2, 6, 4);
+    ctx.save();
+    ctx.translate(car.x, car.y); ctx.rotate(car.angle);
+    // Headlight glow at night / dusk.
+    if (night || hour > 17) {
+      const grad = ctx.createRadialGradient(car.w / 2, 0, 4, car.w / 2 + 60, 0, 95);
+      grad.addColorStop(0, 'rgba(255,240,180,0.34)'); grad.addColorStop(1, 'rgba(255,240,180,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.moveTo(car.w / 2, -13); ctx.lineTo(car.w / 2 + 95, -30); ctx.lineTo(car.w / 2 + 95, 30); ctx.lineTo(car.w / 2, 13); ctx.fill();
     }
+    ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(-car.w / 2 + 3, -car.h / 2 + 5, car.w, car.h);
+    ctx.fillStyle = car.color;
+    ctx.beginPath(); ctx.roundRect(-car.w / 2, -car.h / 2, car.w, car.h, 7); ctx.fill();
+    // Cabin / open top.
+    if (car.type === 'convertible') { ctx.fillStyle = '#1c1e24'; ctx.fillRect(-8, -car.h / 2 + 4, 22, car.h - 8); }
+    else { ctx.fillStyle = 'rgba(170,220,245,0.85)'; ctx.fillRect(-10, -car.h / 2 + 3, 24, car.h - 6); }
+    if (car.type === 'taxi') {
+      ctx.fillStyle = '#ffd76a'; ctx.fillRect(-car.w / 2, -car.h / 2, car.w, car.h);
+      ctx.fillStyle = '#1c1e24'; ctx.fillRect(-4, -6, 14, 12);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 8px system-ui'; ctx.textAlign = 'center'; ctx.fillText('TAXI', 3, 3);
+    }
+    if (car.type === 'pickup') { ctx.fillStyle = 'rgba(0,0,0,0.22)'; ctx.fillRect(-car.w / 2 + 3, -car.h / 2 + 3, 18, car.h - 6); }
+    if (car.isAzure) {
+      ctx.strokeStyle = '#bff1ff'; ctx.lineWidth = 2; ctx.strokeRect(-car.w / 2 + 2, -car.h / 2 + 2, car.w - 4, car.h - 4);
+      ctx.fillStyle = '#ffffff'; ctx.font = 'bold 8px system-ui'; ctx.textAlign = 'center'; ctx.fillText('AZURE GT', 0, 3);
+    }
+    if (car.isPolice) {
+      ctx.fillStyle = '#f4f6f8'; ctx.fillRect(-car.w / 2, -car.h / 2, car.w, car.h);
+      ctx.fillStyle = '#16233d'; ctx.fillRect(-6, -car.h / 2, 20, car.h);
+      ctx.fillStyle = (Math.floor(performance.now() / 280) % 2 === 0) ? '#ff3b30' : '#2e6fd8';
+      ctx.beginPath(); ctx.arc(2, 0, 5, 0, Math.PI * 2); ctx.fill();
+    }
+    // Lights.
+    ctx.fillStyle = '#fff6c9'; ctx.fillRect(car.w / 2 - 3, -car.h / 2 + 3, 3, 5); ctx.fillRect(car.w / 2 - 3, car.h / 2 - 8, 3, 5);
+    ctx.fillStyle = car.brakeLight > 0.3 ? '#ff5040' : '#a02020';
+    ctx.fillRect(-car.w / 2, -car.h / 2 + 3, 3, 5); ctx.fillRect(-car.w / 2, car.h / 2 - 8, 3, 5);
+    // Damage smoke tint.
+    if (car.health < 45) { ctx.fillStyle = 'rgba(30,30,30,0.35)'; ctx.beginPath(); ctx.arc(car.w / 4, 0, 9, 0, Math.PI * 2); ctx.fill(); }
+    ctx.restore();
   }
-  if (car.isAzure) {
-    ctx.strokeStyle = 'rgba(140,240,255,0.9)';
-    ctx.lineWidth = 1.6;
-    roundRect(ctx, -L / 2 + 1, -W / 2 + 1, L - 2, W - 2, 6); ctx.stroke();
-    ctx.fillStyle = 'rgba(41,183,232,0.25)';
-    ctx.fillRect(-L / 2 + 4, -2, L - 8, 4);
-  }
-  // Headlights after dark.
-  if (night > 0.45 && !car.dead) {
-    ctx.fillStyle = 'rgba(255,240,190,0.16)';
-    ctx.beginPath();
-    ctx.moveTo(L / 2, -6); ctx.lineTo(L / 2 + 54, -16); ctx.lineTo(L / 2 + 54, 16); ctx.lineTo(L / 2, 6); ctx.closePath(); ctx.fill();
-  }
-  ctx.restore();
-  // Damage smoke drifts from a hurt engine.
-  if (car.hp < 45 && !car.dead) {
-    const puff = Math.sin(timeMs / 160 + car.id * 3) * 4;
-    ctx.fillStyle = 'rgba(70,70,80,0.4)';
-    ctx.beginPath(); ctx.arc(x + puff, y - 14 - (timeMs / 90 + car.id * 20) % 18, 5 + ((timeMs / 90) % 6), 0, Math.PI * 2); ctx.fill();
-  }
-}
 
-export function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
+  global.PalmeraVehicles = { makeCar: makeCar, spawnTraffic: spawnTraffic, updateTraffic: updateTraffic, drawCar: drawCar };
+})(typeof window !== 'undefined' ? window : globalThis);

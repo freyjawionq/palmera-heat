@@ -1,23 +1,41 @@
-// main.ts — the entry Make.fun runs. Palmera Heat is a static browser
-// game, so this file is pure plumbing: copy game/ and screenshots/ into
-// the output directory byte for byte, then ask the kit's dossier builder
-// to describe what was handed in. No game logic lives here.
-
-import { cpSync, writeFileSync } from "node:fs";
+// Palmera Heat - competition entry plumbing.
+// Copies the playable game and its screenshots into the output folder
+// byte-for-byte, then asks the bundled dossier builder to describe the
+// result. All game logic lives under game/; this file only moves bytes.
+import { cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { buildDossier } from "./vendor/makefun-game.ts";
 
-const root = new URL("./", import.meta.url).pathname.replace(/\/$/, "");
-const out = (process.env.MAKEFUN_OUTPUT_DIR || "/output").replace(/\/$/, "");
+const rootDir = new URL(".", import.meta.url).pathname;
+const outDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
 
-cpSync(root + "/game", out + "/game", { recursive: true });
-cpSync(root + "/screenshots", out + "/screenshots", { recursive: true });
+mkdirSync(outDir, { recursive: true });
 
-const dossier = buildDossier(out, {
-  text_max_bytes: 163_840,
-  screenshots: { max: 4, max_bytes: 262_144 },
+let copiedFiles = 0;
+function countFiles(dir: string): number {
+  let total = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    total += entry.isDirectory() ? countFiles(join(dir, entry.name)) : 1;
+  }
+  return total;
+}
+
+for (const name of ["game", "screenshots"]) {
+  const from = join(rootDir, name);
+  if (!existsSync(from)) continue;
+  cpSync(from, join(outDir, name), { recursive: true });
+  copiedFiles += countFiles(from);
+}
+
+const dossier = buildDossier(outDir, {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
-  game_max_bytes: 50_331_648,
-  game_path_max_bytes: 1_000,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
 });
 
-writeFileSync(out + "/dossier.json", dossier);
+writeFileSync(join(outDir, "dossier.json"), dossier);
+console.log("copied files:", copiedFiles);
+console.log("dossier bytes:", dossier.length);
+console.log("output dir:", outDir);

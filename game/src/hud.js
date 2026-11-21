@@ -1,234 +1,146 @@
-// hud.js — everything drawn over the world: health and money, the wanted
-// stars, the objective line with its distance readout, banners and
-// phone-talk subtitles, the bust meter, the speedometer, the stamina
-// sliver, and the minimap with its blips.
+// Palmera Heat - HUD and screens: bars, stars, clock, minimap, toasts,
+// dialogue, title / pause / game-over / complete overlays.
+(function (global) {
+  'use strict';
+  const U = global.PalmeraUtils;
+  const C = global.PalmeraConfig;
 
-import { PLAYER_MAX_HEALTH } from './config.js';
-import { clamp, dist } from './utils.js';
-import { city, worldToMinimap, districtNameAt } from './city.js';
-import { objectiveText, objectiveTarget } from './missions.js';
+  function bar(ctx, x, y, w, h, ratio, color, back) {
+    ctx.fillStyle = back || 'rgba(10,10,16,0.72)'; ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = color; ctx.fillRect(x + 2, y + 2, Math.max(0, (w - 4) * U.clamp(ratio, 0, 1)), h - 4);
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h);
+  }
 
-export const hud = {
-  banners: [],   // {title, sub, until}
-  talks: [],     // {text, until}
-  prompt: '',
-  toast: '',     // short-lived hint line (district names, roadblocks)
-  toastUntil: 0,
-};
-
-export function showBanner(title, sub, now, seconds = 3.4) {
-  hud.banners.push({ title, sub, until: now + seconds * 1000 });
-  if (hud.banners.length > 2) hud.banners.shift();
-}
-
-export function showTalk(text, now) {
-  hud.talks.push({ text, until: now + 4600 });
-  if (hud.talks.length > 2) hud.talks.shift();
-}
-
-export function showToast(text, now, seconds = 2.6) {
-  hud.toast = text;
-  hud.toastUntil = now + seconds * 1000;
-}
-
-function panel(ctx, x, y, w, h) {
-  ctx.fillStyle = 'rgba(10,12,22,0.62)';
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 9);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.10)';
-  ctx.stroke();
-}
-
-export function drawHUD(ctx, game, now) {
-  const { player, police, clockText } = game;
-  hud.banners = hud.banners.filter(b => b.until > now);
-  hud.talks = hud.talks.filter(t => t.until > now);
-
-  // Top-left: cash, health, stamina and the clock.
-  panel(ctx, 16, 14, 216, 72);
-  ctx.fillStyle = '#7be495';
-  ctx.font = 'bold 21px "Trebuchet MS", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('$' + player.money.toLocaleString('en-US'), 28, 40);
-  ctx.fillStyle = 'rgba(255,255,255,0.25)';
-  ctx.fillRect(28, 50, 188, 9);
-  ctx.fillStyle = player.health > 30 ? '#e34f6d' : '#ff2e2e';
-  ctx.fillRect(28, 50, 188 * clamp(player.health / PLAYER_MAX_HEALTH, 0, 1), 9);
-  ctx.fillStyle = 'rgba(255,255,255,0.18)';
-  ctx.fillRect(28, 63, 188, 4);
-  ctx.fillStyle = '#5fd0c9';
-  ctx.fillRect(28, 63, 188 * clamp(player.stamina ?? 1, 0, 1), 4);
-  ctx.fillStyle = 'rgba(255,255,255,0.78)';
-  ctx.font = '11px "Trebuchet MS", sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText(clockText + ' · ' + districtNameAt(player.x, player.y), 204, 40);
-
-  // Top-right: wanted stars and the weapon in hand.
-  const stars = police.stars;
-  if (stars > 0 || police.heat > 1) {
-    panel(ctx, ctx.canvas.width - 196, 14, 180, 58);
-    ctx.font = '25px sans-serif';
-    ctx.textAlign = 'center';
+  function drawHUD(ctx, game) {
+    const W = global.innerWidth, H = global.innerHeight;
+    const p = game.player;
+    // Bottom-left vitals.
+    bar(ctx, 18, H - 56, 210, 16, p.health / C.player.maxHealth, p.health > 30 ? '#e8364f' : '#ff2020');
+    bar(ctx, 18, H - 34, 210, 10, p.stamina / C.player.maxStamina, '#31e0b0');
+    ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'left'; ctx.fillStyle = '#fff';
+    ctx.fillText(p.car ? 'DRIVING - ' + p.car.type.toUpperCase() : ('ON FOOT - ' + p.weapon.toUpperCase()), 18, H - 66);
+    // Speedometer while driving, so boosts and chases read at a glance.
+    if (p.car) {
+      const kmh = Math.round(Math.abs(p.car.speed) * 0.36 * 3.2);
+      ctx.font = 'bold 26px system-ui'; ctx.fillStyle = kmh > 110 ? '#ff7a29' : '#dfe8f2';
+      ctx.fillText(kmh + ' km/h', 18, H - 78);
+      bar(ctx, 18, H - 74, 120, 5, Math.abs(p.car.speed) / p.car.topSpeed, '#19b8e8');
+    }
+    // Top-left cash and clock.
+    ctx.font = 'bold 22px system-ui'; ctx.fillStyle = '#ffd76a';
+    ctx.fillText(U.formatCash(global.PalmeraSave.data.cash), 18, 34);
+    ctx.font = '15px system-ui'; ctx.fillStyle = '#dfe8f2';
+    ctx.fillText(U.formatClock(game.hour) + '  -  ' + game.city.districtAt(p.x, p.y), 18, 58);
+    if (global.PalmeraAudio.muted) ctx.fillText('MUTED (M)', 18, 80);
+    // Wanted stars top-centre.
+    ctx.font = '30px system-ui'; ctx.textAlign = 'center';
     for (let i = 0; i < 5; i++) {
-      ctx.fillStyle = i < stars ? '#ffd23d' : 'rgba(255,255,255,0.22)';
-      ctx.fillText('★', ctx.canvas.width - 168 + i * 32, 45);
+      ctx.fillStyle = i < game.police.stars ? '#ffd76a' : 'rgba(255,255,255,0.22)';
+      ctx.fillText('★', W / 2 - 64 + i * 32, 40);
     }
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.fillRect(ctx.canvas.width - 178, 54, 144, 4);
-    ctx.fillStyle = police.seen ? '#ff5252' : '#ffd23d';
-    ctx.fillRect(ctx.canvas.width - 178, 54, 144 * clamp((police.heat % 34) / 34 || (stars > 0 ? 1 : 0), 0, 1), 4);
-    if (police.seen) {
-      ctx.fillStyle = '#ff8a8a';
-      ctx.font = 'bold 9px "Trebuchet MS", sans-serif';
-      ctx.fillText('IN SIGHT', ctx.canvas.width - 106, 68);
+    // Objective top-right under the minimap.
+    const obj = game.runner.objective();
+    ctx.font = '14px system-ui'; ctx.textAlign = 'right'; ctx.fillStyle = '#fff';
+    const objText = obj.text.length > 52 ? obj.text.slice(0, 52) + '…' : obj.text;
+    ctx.fillText(objText, W - 18, 178);
+    if (obj.x) {
+      ctx.fillStyle = '#ffd76a';
+      ctx.fillText(Math.round(U.distance(p.x, p.y, obj.x, obj.y)) + ' m', W - 18, 198);
+    }
+    if (game.nearCar && !p.car) {
+      ctx.font = 'bold 16px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+      ctx.fillText('Press E to enter ' + game.nearCar.type, W / 2, H - 90);
+    }
+    if (game.runner.taxi === null && p.car && p.car.type === 'taxi') {
+      ctx.font = '13px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#ffd76a';
+      ctx.fillText('Taxi: press E at a standstill with no fare to find a passenger run', W / 2, H - 66);
+    }
+    drawMinimap(ctx, game, W);
+    // Toasts.
+    ctx.textAlign = 'center';
+    game.toasts.forEach(function (t, i) {
+      ctx.globalAlpha = Math.min(1, t.life);
+      ctx.font = 'bold 16px system-ui'; ctx.fillStyle = '#ffd76a';
+      ctx.fillText(t.text, W / 2, 92 + i * 24);
+      ctx.globalAlpha = 1;
+    });
+    // District toast big centre fade.
+    if (game.districtToast > 0) {
+      ctx.globalAlpha = Math.min(1, game.districtToast);
+      ctx.font = 'bold 34px system-ui'; ctx.fillStyle = '#fff';
+      ctx.fillText(game.city.districtAt(p.x, p.y), W / 2, 140);
+      ctx.globalAlpha = 1;
+    }
+    // Dialogue box.
+    if (game.runner.dialogueTimer > 0 && game.runner.dialogue) {
+      ctx.fillStyle = 'rgba(8,10,18,0.86)';
+      ctx.beginPath(); ctx.roundRect(W / 2 - 330, H - 168, 660, 62, 10); ctx.fill();
+      ctx.strokeStyle = '#e86aa8'; ctx.stroke();
+      ctx.font = '15px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#ffe9f6';
+      wrapText(ctx, game.runner.dialogue, W / 2, H - 138, 620, 19);
+    }
+    if (p.hurtFlash > 0.3) {
+      ctx.fillStyle = 'rgba(220,30,40,' + (p.hurtFlash * 0.16) + ')';
+      ctx.fillRect(0, 0, W, H);
     }
   }
-  ctx.fillStyle = 'rgba(10,12,22,0.62)';
-  ctx.beginPath(); ctx.roundRect(ctx.canvas.width - 196, 80, 180, 26, 8); ctx.fill();
-  ctx.fillStyle = '#e8e8f2';
-  ctx.font = '13px "Trebuchet MS", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(player.mode === 'car' ? 'DRIVING — F to get out' : (player.weapon === 'pistol' ? 'PISTOL — click to fire' : 'FISTS — click to punch'), ctx.canvas.width - 106, 97);
 
-  // Objective line, top centre, with a live distance readout.
-  const obj = objectiveText();
-  if (obj) {
-    const target = objectiveTarget();
-    let label = obj;
-    if (target && player.mode !== 'car' || target) {
-      const d = Math.round(dist(player.x, player.y, target.x, target.y) / 10);
-      if (d > 4) label = obj + '  ·  ' + d + 'm';
+  function wrapText(ctx, text, x, y, maxW, lineH) {
+    const words = text.split(' '); let line = '', yy = y;
+    for (const word of words) {
+      const test = line ? line + ' ' + word : word;
+      if (ctx.measureText(test).width > maxW && line) { ctx.fillText(line, x, yy); line = word; yy += lineH; }
+      else line = test;
     }
-    ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
-    const w = Math.min(620, ctx.measureText(label).width + 34);
-    panel(ctx, ctx.canvas.width / 2 - w / 2, 14, w, 32);
-    ctx.fillStyle = '#ffd98a';
-    ctx.textAlign = 'center';
-    ctx.fillText(label, ctx.canvas.width / 2, 36);
+    if (line) ctx.fillText(line, x, yy);
   }
 
-  // Toast line under the objective (district changes, warnings).
-  if (hud.toast && hud.toastUntil > now) {
-    ctx.font = 'bold 14px "Trebuchet MS", sans-serif';
-    const w = ctx.measureText(hud.toast).width + 28;
-    panel(ctx, ctx.canvas.width / 2 - w / 2, 52, w, 26);
-    ctx.fillStyle = '#9be8ff';
-    ctx.textAlign = 'center';
-    ctx.fillText(hud.toast, ctx.canvas.width / 2, 70);
-  }
-
-  // Banners in the middle distance.
-  let by = 120;
-  for (const b of hud.banners) {
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 34px Georgia, serif';
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.fillText(b.title, ctx.canvas.width / 2 + 2, by + 2);
-    ctx.fillStyle = '#ffe9b0';
-    ctx.fillText(b.title, ctx.canvas.width / 2, by);
-    ctx.font = '16px "Trebuchet MS", sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(b.sub || '', ctx.canvas.width / 2, by + 26);
-    by += 74;
-  }
-
-  // Phone-talk subtitles along the bottom.
-  let ty = ctx.canvas.height - 118;
-  for (const t of hud.talks) {
-    ctx.font = '15px "Trebuchet MS", sans-serif';
-    const w = Math.min(720, ctx.measureText(t.text).width + 30);
-    panel(ctx, ctx.canvas.width / 2 - w / 2, ty - 20, w, 28);
-    ctx.fillStyle = '#ffe9b0';
-    ctx.textAlign = 'center';
-    ctx.fillText(t.text, ctx.canvas.width / 2, ty);
-    ty -= 34;
-  }
-
-  // Interact prompt.
-  if (hud.prompt) {
-    ctx.font = 'bold 16px "Trebuchet MS", sans-serif';
-    const w = ctx.measureText(hud.prompt).width + 30;
-    panel(ctx, ctx.canvas.width / 2 - w / 2, ctx.canvas.height - 84, w, 30);
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'center';
-    ctx.fillText(hud.prompt, ctx.canvas.height / 2, ctx.canvas.height - 63);
-  }
-
-  // Bust meter while the net closes in.
-  if (player.bustTimer > 0.05) {
-    const w = 240;
-    panel(ctx, ctx.canvas.width / 2 - w / 2, 64, w, 22);
-    ctx.fillStyle = '#ff5252';
-    ctx.fillRect(ctx.canvas.width / 2 - w / 2 + 5, 69, (w - 10) * clamp(player.bustTimer / 1.6, 0, 1), 12);
+  function drawMinimap(ctx, game, W) {
+    const size = 132, x = W - size - 16, y = 14;
+    const sx = size / C.world.width, sy = size / C.world.height;
+    ctx.fillStyle = 'rgba(10,14,22,0.82)'; ctx.fillRect(x, y, size, size);
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.strokeRect(x, y, size, size);
+    ctx.fillStyle = '#c9a06a'; ctx.fillRect(x, y + C.beachY * sy, size, 6); // beach strip
+    ctx.fillStyle = '#ffd76a';
+    const obj = game.runner.objective();
+    if (obj.x) { ctx.beginPath(); ctx.arc(x + obj.x * sx, y + obj.y * sy, 4, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = '#3b82f6';
+    for (const c of game.police.cars) { ctx.fillRect(x + c.x * sx - 2, y + c.y * sy - 2, 4, 4); }
+    ctx.fillStyle = '#ff3b30';
+    for (const c of game.police.officers) { ctx.fillRect(x + c.x * sx - 1.5, y + c.y * sy - 1.5, 3, 3); }
     ctx.fillStyle = '#fff';
-    ctx.font = 'bold 12px sans-serif';
+    ctx.beginPath(); ctx.arc(x + game.player.x * sx, y + game.player.y * sy, 3.5, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function overlay(ctx, game, title, subtitle, lines) {
+    const W = global.innerWidth, H = global.innerHeight;
+    ctx.fillStyle = 'rgba(6,6,16,0.78)'; ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
-    ctx.fillText('BUSTED?', ctx.canvas.width / 2, 58);
+    ctx.save(); ctx.shadowColor = '#ff4fd8'; ctx.shadowBlur = 26;
+    ctx.font = 'bold 64px system-ui'; ctx.fillStyle = '#ff4fd8';
+    ctx.fillText(title, W / 2, H / 2 - 90); ctx.restore();
+    ctx.font = 'bold 20px system-ui'; ctx.fillStyle = '#19b8e8';
+    ctx.fillText(subtitle, W / 2, H / 2 - 54);
+    ctx.font = '16px system-ui'; ctx.fillStyle = '#e8ecf4';
+    lines.forEach(function (line, i) { ctx.fillText(line, W / 2, H / 2 - 8 + i * 25); });
   }
 
-  drawMinimap(ctx, game, now);
-  if (player.mode === 'car' && player.car) drawSpeedo(ctx, player.car);
-}
-
-function drawMinimap(ctx, game, now) {
-  if (!city.minimap) return;
-  const { player, police } = game;
-  const MW = 196, MH = Math.round(196 * (city.minimap.height / city.minimap.width));
-  const x0 = ctx.canvas.width - MW - 16, y0 = ctx.canvas.height - MH - 16;
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x0, y0, MW, MH, 10);
-  ctx.clip();
-  ctx.fillStyle = 'rgba(10,12,22,0.8)';
-  ctx.fillRect(x0, y0, MW, MH);
-  const sx = MW / city.minimap.width, sy = MH / city.minimap.height;
-  ctx.drawImage(city.minimap, x0, y0, MW, MH);
-  const blip = (wx, wy, color, size) => {
-    const [mx, my] = worldToMinimap(wx, wy);
-    ctx.fillStyle = color;
-    ctx.beginPath(); ctx.arc(x0 + mx * sx, y0 + my * sy, size, 0, Math.PI * 2); ctx.fill();
-  };
-  for (const car of police.cars) if (!car.dead) blip(car.x, car.y, (Math.floor(now / 300) % 2 ? '#ff5252' : '#4d7bff'), 2.6);
-  for (const cop of police.officers) if (cop.hp > 0) blip(cop.x, cop.y, '#4d7bff', 2.2);
-  const target = objectiveTarget();
-  if (target) {
-    blip(target.x, target.y, '#ffd23d', 4);
-    ctx.strokeStyle = 'rgba(255,210,61,0.6)';
-    ctx.beginPath(); ctx.arc(x0 + worldToMinimap(target.x, target.y)[0] * sx, y0 + worldToMinimap(target.x, target.y)[1] * sy, 6 + Math.sin(now / 240) * 1.6, 0, Math.PI * 2); ctx.stroke();
+  function drawScreen(ctx, game) {
+    if (game.state === 'title') {
+      overlay(ctx, game, 'PALMERA HEAT', 'a neon coastal crime story', [
+        'Enter - start', 'WASD / arrows - move & drive   Mouse - aim   Click - attack',
+        'E / F - enter or steal a car   Space - dodge roll   Shift - sprint / boost',
+        'Tab - fists / pistol   M - mute   P / Esc - pause',
+        'Take jobs from Marisol Vega at Club Sirena. Earn cash. Dodge the heat.'
+      ]);
+    } else if (game.state === 'paused') {
+      overlay(ctx, game, 'PAUSED', 'Palmera waits for no one - except now', ['P / Esc - resume', 'Cash: ' + U.formatCash(global.PalmeraSave.data.cash) + '   Jobs done: ' + global.PalmeraSave.data.jobsDone]);
+    } else if (game.state === 'gameover') {
+      overlay(ctx, game, 'WASTED', 'the Palmera night claims another', ['Enter - wake up at the hotel, cash kept', 'Jobs done: ' + global.PalmeraSave.data.jobsDone]);
+    } else if (game.state === 'complete') {
+      overlay(ctx, game, 'PALMERA IS YOURS', 'Marisol\'s chain is complete', ['Enter - keep free-roaming', 'Final cash: ' + U.formatCash(global.PalmeraSave.data.cash), 'Taxi fares and sunsets remain.']);
+    }
   }
-  // The player arrow.
-  const [px, py] = worldToMinimap(player.x, player.y);
-  ctx.translate(x0 + px * sx, y0 + py * sy);
-  ctx.rotate(player.angle + Math.PI / 2);
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.moveTo(0, -6); ctx.lineTo(4.4, 5); ctx.lineTo(0, 2.4); ctx.lineTo(-4.4, 5); ctx.closePath(); ctx.fill();
-  ctx.restore();
-  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
-  ctx.beginPath(); ctx.roundRect(x0, y0, MW, MH, 10); ctx.stroke();
-  // A compass tick so north is never a guess.
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.font = 'bold 10px "Trebuchet MS", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('N', x0 + MW - 12, y0 + 14);
-}
 
-function drawSpeedo(ctx, car) {
-  const speed = Math.round(Math.abs(car.speed) * 0.62);
-  panel(ctx, 16, ctx.canvas.height - 84, 168, 68);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText(speed + '', 30, ctx.canvas.height - 44);
-  ctx.font = '12px "Trebuchet MS", sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,0.7)';
-  ctx.fillText('km/h', 108, ctx.canvas.height - 44);
-  ctx.fillStyle = 'rgba(255,255,255,0.25)';
-  ctx.fillRect(30, ctx.canvas.height - 34, 140, 7);
-  ctx.fillStyle = car.hp > 40 ? '#7be495' : '#ff5252';
-  ctx.fillRect(30, ctx.canvas.height - 34, 140 * clamp(car.hp / 100, 0, 1), 7);
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.font = '10px "Trebuchet MS", sans-serif';
-  ctx.fillText(car.type.toUpperCase() + (car.isAzure ? ' GT' : ''), 30, ctx.canvas.height - 58);
-}
+  global.PalmeraHUD = { draw: drawHUD, drawScreen: drawScreen };
+})(typeof window !== 'undefined' ? window : globalThis);

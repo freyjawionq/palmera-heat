@@ -1,33 +1,25 @@
-// save.js — the run persists in localStorage: cash, story progress, fares
-// and where Rafe left off. The game itself still makes no network requests;
-// this is the browser's own storage, on the player's own machine.
-
-import { SAVE_KEY } from './config.js';
-
-export function saveGame(data) {
-  try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify({ version: 1, savedAt: Date.now(), ...data }));
-    return true;
-  } catch (err) {
-    return false; // storage can be unavailable (private mode); play on.
-  }
-}
-
-export function loadGame() {
-  try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw);
-    return data && data.version === 1 ? data : null;
-  } catch (err) {
-    return null;
-  }
-}
-
-export function wipeSave() {
-  try { localStorage.removeItem(SAVE_KEY); } catch (err) { /* nothing to wipe */ }
-}
-
-export function hasSave() {
-  return loadGame() !== null;
-}
+// Palmera Heat - localStorage persistence for progress and cash.
+(function (global) {
+  'use strict';
+  const KEY = 'palmera-heat-save-v1';
+  const SaveSys = {
+    data: { cash: 0, jobIndex: 0, jobsDone: 0, taxiFares: 0, bestCleanRun: 0 },
+    load: function () {
+      try {
+        const raw = global.localStorage.getItem(KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          for (const k in this.data) if (typeof parsed[k] === 'number') this.data[k] = parsed[k];
+        }
+      } catch (err) { /* storage unavailable: session-only play */ }
+      return this.data;
+    },
+    store: function () { try { global.localStorage.setItem(KEY, JSON.stringify(this.data)); } catch (err) {} },
+    reset: function () {
+      this.data = { cash: 0, jobIndex: 0, jobsDone: 0, taxiFares: 0, bestCleanRun: 0 };
+      try { global.localStorage.removeItem(KEY); } catch (err) {}
+    },
+    addCash: function (amount) { this.data.cash += Math.round(amount); this.store(); return this.data.cash; }
+  };
+  global.PalmeraSave = SaveSys;
+})(typeof window !== 'undefined' ? window : globalThis);

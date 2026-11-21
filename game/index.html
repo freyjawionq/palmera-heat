@@ -3,25 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Palmera Heat — an open-world crime game</title>
+<meta name="description" content="Palmera Heat - a neon coastal open-world crime game in the browser. Steal cars, run jobs for Marisol Vega, dodge Palmera PD.">
+<title>Palmera Heat</title>
 <style>
-  html, body { margin: 0; padding: 0; background: #07060f; height: 100%; overflow: hidden; }
-  body {
-    display: flex; align-items: center; justify-content: center;
-    font-family: Georgia, 'Times New Roman', serif;
-    background: radial-gradient(120% 90% at 50% 0%, #2a1238 0%, #120a24 55%, #07060f 100%);
-  }
-  #frame {
-    position: relative; width: min(100vw, 160vh); aspect-ratio: 16 / 10;
-    box-shadow: 0 0 0 1px rgba(255, 179, 92, 0.25), 0 24px 80px rgba(0, 0, 0, 0.65);
-  }
-  canvas { display: block; width: 100%; height: 100%; background: #1a2340; cursor: crosshair; }
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #10131c; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
 </style>
 </head>
 <body>
-<div id="frame">
-  <canvas id="game" width="1280" height="800"></canvas>
-</div>
-<script type="module" src="src/main.js"></script>
+<canvas id="game"></canvas>
+<script src="src/utils.js"></script>
+<script src="src/config.js"></script>
+<script src="src/audio.js"></script>
+<script src="src/save.js"></script>
+<script src="src/city.js"></script>
+<script src="src/vehicles.js"></script>
+<script src="src/pedestrians.js"></script>
+<script src="src/player.js"></script>
+<script src="src/police.js"></script>
+<script src="src/missions.js"></script>
+<script src="src/hud.js"></script>
+<script src="src/main.js"></script>
 </body>
 </html>

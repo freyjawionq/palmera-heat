@@ -1,476 +1,237 @@
-// city.js — Palmera itself: a seeded grid city of six districts on a bay.
-// Generates the blocks, buildings, landmarks, props and road layout once,
-// and draws the visible slice each frame. Also prerenders the minimap.
+// Palmera Heat - the neon coastal city: grid, buildings, beach, props.
+// Landmark door positions are chosen so the streets line up with them:
+// the showroom door sits just north of the 1300 street, the warehouse
+// door just south of it, which keeps staged driving shots on tarmac.
+(function (global) {
+  'use strict';
+  const U = global.PalmeraUtils;
+  const C = global.PalmeraConfig;
 
-import { BLOCK, ROAD, PITCH, CITY_COLS, CITY_ROWS, WORLD_W, WORLD_H, DISTRICTS, NEON_SIGNS } from './config.js';
-import { makeRng, pick, randRange, clamp } from './utils.js';
+  function buildCity() {
+    const landmarks = {
+      showroom: { name: 'Azure Motors Showroom', x: 1380, y: 1080, w: 280, h: 187, color: '#123a5e', neon: '#19b8e8', door: { x: 1520, y: 1267 } },
+      warehouse: { name: 'Portside Warehouse', x: 2180, y: 1484, w: 340, h: 220, color: '#3d3230', neon: '#ff7a29', door: { x: 2350, y: 1484 } },
+      hotel: { name: 'Palmera Grand Hotel', x: 380, y: 880, w: 240, h: 260, color: '#4a2a52', neon: '#e86aa8', door: { x: 500, y: 1140 } },
+      diner: { name: 'Neon Palms Diner', x: 980, y: 380, w: 220, h: 200, color: '#5e2a2a', neon: '#f2b21b', door: { x: 1090, y: 580 } },
+      policeStation: { name: 'Palmera PD', x: 2780, y: 880, w: 260, h: 240, color: '#24304a', neon: '#7ab8ff', door: { x: 2910, y: 1120 } },
+      marina: { name: 'Marina Club', x: 2780, y: 1880, w: 280, h: 200, color: '#1d4a44', neon: '#31e0b0', door: { x: 2920, y: 2080 } },
+      club: { name: 'Club Sirena', x: 380, y: 1480, w: 240, h: 220, color: '#38184a', neon: '#c44dff', door: { x: 500, y: 1700 } },
+      boardwalk: { name: 'Palmera Boardwalk', x: 1200, y: 2310, w: 700, h: 70, color: '#8a5a2b', neon: '#ffd76a', door: { x: 1550, y: 2345 } }
+    };
 
-export const city = {
-  buildings: [],     // {x,y,w,h,height,roof,wall,district,landmark|null,seed,neon}
-  props: [],         // {x,y,kind} palms, lamps, crates, boats, benches…
-  solids: [],        // rects that block movement (buildings + solid props)
-  landmarks: {},     // id -> {id,name,x,y,door:{x,y},district}
-  blocks: [],        // per-block info for drawing ground variety
-  minimap: null,     // offscreen canvas, drawn once
-  minimapScale: 0,
-};
+    const buildings = [];
+    const palette = ['#2c3550', '#3a2c4e', '#24384a', '#4e3428', '#2e4a3a', '#503a56', '#37415e', '#5e4632'];
+    const neonPalette = ['#ff4fd8', '#19b8e8', '#ffd76a', '#31e0b0', '#ff7a29', '#c44dff', '#7ab8ff'];
+    let seed = 1234567;
+    function seeded() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
 
-function districtAt(col, row) {
-  if (col >= CITY_COLS - 2) return 'beach';
-  if (row >= CITY_ROWS - 3 && col <= 6) return 'airport';
-  if (row >= CITY_ROWS - 4 && col >= CITY_COLS - 7) return 'marina';
-  if (col >= 9 && col <= 15 && row >= 3 && row <= 9) return 'downtown';
-  if (row <= 2 || (col >= 16 && col <= 21 && row <= 6)) return 'neon';
-  return 'oldtown';
-}
-
-export function streetCenterX(i) { return i * PITCH + ROAD / 2; }
-export function streetCenterY(j) { return j * PITCH + ROAD / 2; }
-export function blockOriginX(col) { return col * PITCH + ROAD; }
-export function blockOriginY(row) { return row * PITCH + ROAD; }
-
-export function isWater(x, y) {
-  return x > WORLD_W - ROAD - 6;
-}
-
-export function isOnRoad(x, y) {
-  const mx = ((x % PITCH) + PITCH) % PITCH;
-  const my = ((y % PITCH) + PITCH) % PITCH;
-  return mx < ROAD || my < ROAD;
-}
-
-export function isOnSand(x, y) {
-  return x > blockOriginX(CITY_COLS - 2) - ROAD;
-}
-
-export function districtNameAt(x, y) {
-  const col = clamp(Math.floor(x / PITCH), 0, CITY_COLS - 1);
-  const row = clamp(Math.floor(y / PITCH), 0, CITY_ROWS - 1);
-  return DISTRICTS[districtAt(col, row)].name;
-}
-
-// The named places the story visits. Positions snap to real blocks below.
-const LANDMARK_SPOTS = [
-  { id: 'warehouse', name: "Marisol's Warehouse", col: 20, row: 15, district: 'marina' },
-  { id: 'fishmarket', name: 'Palmera Fish Market', col: 22, row: 12, district: 'marina' },
-  { id: 'boardwalk', name: 'Palmera Boardwalk', col: 23, row: 8, district: 'beach' },
-  { id: 'safehouse', name: 'Old Town Safehouse', col: 3, row: 6, district: 'oldtown' },
-  { id: 'showroom', name: 'Azure Motors', col: 18, row: 2, district: 'neon' },
-  { id: 'garage', name: "Vega's Garage", col: 12, row: 11, district: 'downtown' },
-  { id: 'police', name: 'Palmera Police HQ', col: 10, row: 5, district: 'downtown' },
-  { id: 'hospital', name: 'St. Solana Hospital', col: 7, row: 8, district: 'oldtown' },
-  { id: 'ferry', name: 'Skyport Ferry Pier', col: 5, row: 17, district: 'airport' },
-  { id: 'hotel', name: 'The Coral Crown Hotel', col: 21, row: 5, district: 'neon' },
-  { id: 'casino', name: 'Velvet Oro Casino', col: 19, row: 4, district: 'neon' },
-  { id: 'lighthouse', name: 'Palmera Light', col: 24, row: 16, district: 'beach' },
-];
-
-export function generateCity() {
-  const rng = makeRng(20261117);
-  city.buildings.length = 0;
-  city.props.length = 0;
-  city.solids.length = 0;
-  city.blocks.length = 0;
-  city.landmarks = {};
-
-  const landmarkBlocks = new Map();
-  for (const spot of LANDMARK_SPOTS) landmarkBlocks.set(spot.col + ',' + spot.row, spot);
-  let neonIdx = 0;
-
-  for (let row = 0; row < CITY_ROWS; row++) {
-    for (let col = 0; col < CITY_COLS; col++) {
-      const district = districtAt(col, row);
-      const bx = blockOriginX(col), by = blockOriginY(row);
-      city.blocks.push({ col, row, district, x: bx, y: by, seed: rng() });
-      const spot = landmarkBlocks.get(col + ',' + row);
-
-      if (district === 'beach') {
-        // Open sand with palms, umbrellas, huts and the boardwalk; no towers.
-        const palms = 2 + Math.floor(rng() * 3);
-        for (let i = 0; i < palms; i++) {
-          const px = bx + randRange(rng, 16, BLOCK - 16), py = by + randRange(rng, 16, BLOCK - 16);
-          city.props.push({ x: px, y: py, kind: 'palm' });
-          city.solids.push({ x: px - 5, y: py - 5, w: 10, h: 10 });
+    for (let bx = 0; bx < C.avenues.length - 1; bx++) {
+      for (let by = 0; by < C.streets.length - 1; by++) {
+        const x0 = C.avenues[bx] + C.roadWidth / 2 + 18;
+        const x1 = C.avenues[bx + 1] - C.roadWidth / 2 - 18;
+        const y0 = C.streets[by] + C.roadWidth / 2 + 18;
+        const y1 = C.streets[by + 1] - C.roadWidth / 2 - 18;
+        const cols = 2, rows = 2;
+        for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
+          const w = (x1 - x0) / cols - 22, h = (y1 - y0) / rows - 22;
+          const x = x0 + i * ((x1 - x0) / cols) + 11;
+          const y = y0 + j * ((y1 - y0) / rows) + 11;
+          // Skip plots that a landmark already owns.
+          let clash = false;
+          for (const key in landmarks) {
+            const L = landmarks[key];
+            if (x < L.x + L.w + 30 && x + w > L.x - 30 && y < L.y + L.h + 30 && y + h > L.y - 30) clash = true;
+          }
+          if (clash) continue;
+          buildings.push({
+            x: x, y: y, w: w, h: h,
+            color: palette[Math.floor(seeded() * palette.length)],
+            neon: neonPalette[Math.floor(seeded() * neonPalette.length)],
+            floors: 2 + Math.floor(seeded() * 5),
+            sign: seeded() > 0.55
+          });
         }
-        if (rng() < 0.7) city.props.push({ x: bx + randRange(rng, 20, BLOCK - 20), y: by + randRange(rng, 20, BLOCK - 20), kind: 'umbrella', hue: rng() });
-        if (rng() < 0.5) city.props.push({ x: bx + randRange(rng, 14, BLOCK - 30), y: by + BLOCK - 12, kind: 'bench' });
-        if (spot) addLandmark(spot, bx, by, rng, 26);
-        else if (rng() < 0.4) {
-          const hut = { x: bx + 34, y: by + 40, w: 62, h: 44, height: 12, roof: '#d9b380', wall: '#9a7c52', district, landmark: null, seed: rng(), neon: null };
-          city.buildings.push(hut); city.solids.push(hut);
+      }
+    }
+    // Landmark footprints join the solid list so cars and people collide.
+    for (const key in landmarks) {
+      const L = landmarks[key];
+      if (key !== 'boardwalk') buildings.push({ x: L.x, y: L.y, w: L.w, h: L.h, color: L.color, neon: L.neon, floors: 3, sign: true, landmark: key });
+    }
+
+    const palms = [];
+    for (let i = 0; i < 90; i++) {
+      const onBeach = i > 55;
+      palms.push({
+        x: onBeach ? 120 + seeded() * 3360 : U.choice(C.avenues) + (seeded() > 0.5 ? 78 : -78),
+        y: onBeach ? C.boardwalkY + seeded() * 55 : 140 + seeded() * 2100,
+        sway: seeded() * Math.PI * 2
+      });
+    }
+    const props = [];
+    const propKinds = ['crate', 'bench', 'hydrant', 'umbrella', 'barrel'];
+    for (let i = 0; i < 70; i++) {
+      props.push({
+        kind: propKinds[i % propKinds.length],
+        x: 140 + seeded() * 3300,
+        y: i > 45 ? C.boardwalkY + seeded() * 60 : 160 + seeded() * 2050,
+        r: 10
+      });
+    }
+    // Keep props off the middle of roads roughly by nudging x to a kerb.
+    props.forEach(function (p) {
+      for (const a of C.avenues) if (Math.abs(p.x - a) < 40) p.x = a + 72;
+    });
+
+    const districts = [
+      { name: 'Azure Row', x: 1500, y: 1300 }, { name: 'Old Port', x: 2400, y: 1600 },
+      { name: 'Grand Palms', x: 500, y: 1000 }, { name: 'Neon Mile', x: 1000, y: 500 },
+      { name: 'Marina District', x: 2900, y: 1950 }, { name: 'The Boardwalk', x: 1550, y: 2345 },
+      { name: 'Sirena Quarter', x: 500, y: 1600 }, { name: 'North Palmera', x: 2900, y: 500 }
+    ];
+
+    return {
+      landmarks: landmarks, buildings: buildings, palms: palms, props: props,
+      districts: districts, width: C.world.width, height: C.world.height,
+      districtAt: function (x, y) {
+        let best = districts[0], bestD = Infinity;
+        for (const d of districts) { const dd = U.distance(x, y, d.x, d.y); if (dd < bestD) { bestD = dd; best = d; } }
+        return best.name;
+      },
+      isOnRoad: function (x, y) {
+        const half = C.roadWidth / 2;
+        for (const a of C.avenues) if (Math.abs(x - a) <= half) return true;
+        for (const s of C.streets) if (Math.abs(y - s) <= half) return true;
+        return false;
+      },
+      collideBuildings: function (x, y, r) {
+        for (const b of buildings) {
+          if (x + r > b.x && x - r < b.x + b.w && y + r > b.y && y - r < b.y + b.h) return b;
         }
-        continue;
+        return null;
       }
-
-      if (district === 'airport' && row >= CITY_ROWS - 2 && col >= 1 && col <= 5) {
-        // The runway strip: open asphalt, marked in drawGround.
-        if (spot) addLandmark(spot, bx, by, rng, 20);
-        continue;
-      }
-
-      if (spot) { addLandmark(spot, bx, by, rng, district === 'downtown' ? 90 : 34); continue; }
-
-      // Ordinary block: one to four buildings with a sidewalk margin.
-      const tall = district === 'downtown' ? randRange(rng, 55, 150)
-        : district === 'neon' ? randRange(rng, 35, 105)
-        : district === 'marina' ? randRange(rng, 12, 30)
-        : district === 'airport' ? randRange(rng, 14, 26)
-        : randRange(rng, 16, 44);
-      const split = rng() < 0.45 ? 2 : 1;
-      for (let s = 0; s < split; s++) {
-        const w = split === 2 ? (BLOCK - 30) / 2 : BLOCK - 26;
-        const h = BLOCK - 26;
-        const neon = (district === 'neon' || district === 'marina') && rng() < 0.4
-          ? { text: NEON_SIGNS[neonIdx++ % NEON_SIGNS.length], color: DISTRICTS[district].neon } : null;
-        const b = {
-          x: bx + 13 + s * ((BLOCK - 30) / 2 + 4), y: by + 13, w, h,
-          height: Math.max(12, tall * randRange(rng, 0.75, 1.15)),
-          roof: pick(rng, DISTRICTS[district].roof), wall: DISTRICTS[district].wall,
-          district, landmark: null, seed: rng(), neon,
-        };
-        city.buildings.push(b);
-        city.solids.push(b);
-      }
-      // Street furniture: lamps on corners, palms in the sunny districts,
-      // crates and hydrants scattered where the alleys would be.
-      if (rng() < 0.7) city.props.push({ x: bx - 6, y: by - 6, kind: 'lamp' });
-      if (rng() < 0.35) city.props.push({ x: bx + BLOCK + 4, y: by + BLOCK + 4, kind: 'lamp' });
-      if ((district === 'neon' || district === 'marina') && rng() < 0.55) {
-        const px = bx + randRange(rng, 8, BLOCK - 8), py = by + BLOCK - 4;
-        city.props.push({ x: px, y: py, kind: 'palm' });
-        city.solids.push({ x: px - 5, y: py - 5, w: 10, h: 10 });
-      }
-      if (rng() < 0.3) {
-        const cx = bx + randRange(rng, 6, BLOCK - 20), cy = by + randRange(rng, 6, BLOCK - 20);
-        city.props.push({ x: cx, y: cy, kind: 'crate' });
-        city.solids.push({ x: cx - 6, y: cy - 6, w: 12, h: 12 });
-      }
-      if (rng() < 0.22) city.props.push({ x: bx - 8, y: by + randRange(rng, 10, BLOCK - 10), kind: 'hydrant' });
-      if (district === 'marina' && rng() < 0.6) {
-        city.props.push({ x: bx + randRange(rng, 14, BLOCK - 30), y: by + randRange(rng, 14, BLOCK - 20), kind: 'boat' });
-      }
-      if (district === 'downtown' && rng() < 0.28) {
-        city.props.push({ x: bx + BLOCK / 2, y: by - 10, kind: 'billboard', hue: rng() });
-      }
-    }
-  }
-  buildMinimap();
-}
-
-function addLandmark(spot, bx, by, rng, height) {
-  const b = {
-    x: bx + 10, y: by + 12, w: BLOCK - 20, h: BLOCK - 30,
-    height, roof: pick(rng, DISTRICTS[spot.district].roof), wall: DISTRICTS[spot.district].wall,
-    district: spot.district, landmark: spot.id, seed: rng(),
-    neon: spot.district === 'neon' ? { text: spot.name.split(' ')[0].toUpperCase(), color: DISTRICTS.neon.neon } : null,
-  };
-  city.buildings.push(b);
-  city.solids.push(b);
-  city.landmarks[spot.id] = {
-    id: spot.id, name: spot.name, district: spot.district,
-    x: b.x + b.w / 2, y: b.y + b.h / 2,
-    door: { x: b.x + b.w / 2, y: b.y + b.h + 16 },
-  };
-  // A lamp flanks every landmark door so night arrivals still read clearly.
-  city.props.push({ x: b.x + 6, y: b.y + b.h + 14, kind: 'lamp' });
-  city.props.push({ x: b.x + b.w - 6, y: b.y + b.h + 14, kind: 'lamp' });
-}
-
-// ---- Drawing -------------------------------------------------------------
-// The camera is a plain offset: world (x, y) lands at (x - cam.x, y - cam.y).
-
-const GROUND_TINT = {
-  downtown: '#565d75', neon: '#5d5470', oldtown: '#77644e',
-  marina: '#5d7268', airport: '#5c5e63', beach: '#d9bd8a',
-};
-
-export function drawGround(ctx, cam, night, timeMs) {
-  // Streets are the base layer everywhere.
-  ctx.fillStyle = night > 0.5 ? '#20242f' : '#3c414d';
-  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-
-  const c0 = Math.max(0, Math.floor(cam.x / PITCH)), c1 = Math.min(CITY_COLS - 1, Math.floor((cam.x + ctx.canvas.width) / PITCH));
-  const r0 = Math.max(0, Math.floor(cam.y / PITCH)), r1 = Math.min(CITY_ROWS - 1, Math.floor((cam.y + ctx.canvas.height) / PITCH));
-
-  for (let row = r0; row <= r1; row++) {
-    for (let col = c0; col <= c1; col++) {
-      const block = city.blocks[row * CITY_COLS + col];
-      const x = block.x - cam.x - 7, y = block.y - cam.y - 7, s = BLOCK + 14;
-      if (block.district === 'airport' && row >= CITY_ROWS - 2 && col >= 1 && col <= 5) {
-        ctx.fillStyle = night > 0.5 ? '#26282e' : '#43454b';
-        ctx.fillRect(x, y, s, s);
-        ctx.fillStyle = 'rgba(240,240,230,0.75)';
-        for (let d = 0; d < 4; d++) ctx.fillRect(x + 14 + d * 36, y + s / 2 - 2, 20, 4);
-        continue;
-      }
-      ctx.fillStyle = GROUND_TINT[block.district];
-      ctx.fillRect(x, y, s, s);
-      // A worn inner lot tone so blocks do not read as flat slabs, plus a
-      // sidewalk rim that separates lot from street at a glance.
-      ctx.fillStyle = 'rgba(0,0,0,0.10)';
-      ctx.fillRect(x + 8, y + 8, s - 16, s - 16);
-      ctx.strokeStyle = night > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.13)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x + 3, y + 3, s - 6, s - 6);
-      if (block.district === 'beach') {
-        ctx.fillStyle = 'rgba(160,125,70,0.25)';
-        const rr = makeRng(Math.floor(block.seed * 1e6) + 3);
-        for (let i = 0; i < 4; i++) ctx.fillRect(x + 12 + rr() * (s - 30), y + 12 + rr() * (s - 30), 9, 3);
-      }
-    }
+    };
   }
 
-  // Crosswalk stripes at the visible intersections.
-  ctx.fillStyle = night > 0.5 ? 'rgba(235,235,240,0.28)' : 'rgba(245,245,250,0.4)';
-  for (let i = c0; i <= c1 + 1; i++) {
-    for (let j = r0; j <= r1 + 1; j++) {
-      const cx = streetCenterX(i) - cam.x, cy = streetCenterY(j) - cam.y;
-      if (cx < -70 || cy < -70 || cx > ctx.canvas.width + 70 || cy > ctx.canvas.height + 70) continue;
-      for (let sIdx = -2; sIdx <= 2; sIdx++) {
-        if (sIdx === 0) continue;
-        ctx.fillRect(cx + sIdx * 11 - 3, cy - ROAD / 2 + 3, 6, 9);
-        ctx.fillRect(cx - ROAD / 2 + 3, cy + sIdx * 11 - 3, 9, 6);
+  function drawCity(ctx, cam, city, hour, time) {
+    const W = global.innerWidth, H = global.innerHeight;
+    const x0 = cam.x - 60, y0 = cam.y - 60, x1 = cam.x + W + 60, y1 = cam.y + H + 60;
+    const night = hour < 6 || hour > 18.2;
+    const dusk = hour >= 17.2 && hour <= 20.2;
+
+    // Ground: block pavement, then beach sand at the south edge.
+    ctx.fillStyle = dusk ? '#4a4453' : (night ? '#232733' : '#6f7a72');
+    ctx.fillRect(cam.x, cam.y, W, H);
+    ctx.fillStyle = dusk ? '#c9a06a' : (night ? '#6b5836' : '#e8cf92');
+    ctx.fillRect(x0, C.beachY, x1 - x0, C.world.height - C.beachY);
+    // Sea shimmer below the sand.
+    ctx.fillStyle = night || dusk ? '#123a5e' : '#2a9fd8';
+    ctx.fillRect(x0, C.world.height - 60, x1 - x0, 60);
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    for (let i = 0; i < 14; i++) {
+      const wx = x0 + ((i * 271 + Math.sin(time * 1.4 + i) * 22) % (W + 120));
+      ctx.fillRect(wx, C.world.height - 48 + (i % 3) * 14, 46, 3);
+    }
+    // Boardwalk planks.
+    ctx.fillStyle = '#8a5a2b';
+    ctx.fillRect(x0, C.boardwalkY, x1 - x0, 70);
+    ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 2;
+    for (let x = Math.floor(x0 / 44) * 44; x < x1; x += 44) { ctx.beginPath(); ctx.moveTo(x, C.boardwalkY); ctx.lineTo(x, C.boardwalkY + 70); ctx.stroke(); }
+
+    // Roads.
+    ctx.fillStyle = night ? '#1a1c22' : '#33363d';
+    for (const a of C.avenues) ctx.fillRect(a - C.roadWidth / 2, y0, C.roadWidth, y1 - y0);
+    for (const s of C.streets) ctx.fillRect(x0, s - C.roadWidth / 2, x1 - x0, C.roadWidth);
+    // Centre dashes.
+    ctx.fillStyle = 'rgba(255,214,106,0.75)';
+    for (const a of C.avenues) for (let y = Math.floor(y0 / 54) * 54; y < y1; y += 54) ctx.fillRect(a - 2, y, 4, 28);
+    for (const s of C.streets) for (let x = Math.floor(x0 / 54) * 54; x < x1; x += 54) ctx.fillRect(x, s - 2, 28, 4);
+    // Crosswalks at intersections.
+    ctx.fillStyle = 'rgba(240,240,240,0.5)';
+    for (const a of C.avenues) for (const s of C.streets) {
+      for (let i = -2; i <= 2; i++) {
+        ctx.fillRect(a - 46, s + i * 18 - 5, 20, 10);
+        ctx.fillRect(a + 26, s + i * 18 - 5, 20, 10);
+      }
+    }
+
+    // Buildings with lit windows and neon signs after dark.
+    for (const b of city.buildings) {
+      if (b.x + b.w < x0 || b.x > x1 || b.y + b.h < y0 || b.y > y1) continue;
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(b.x + 6, b.y + 8, b.w, b.h);
+      ctx.fillStyle = b.color; ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 2; ctx.strokeRect(b.x, b.y, b.w, b.h);
+      const lit = night || dusk;
+      ctx.fillStyle = lit ? 'rgba(255,214,120,0.85)' : 'rgba(190,220,240,0.5)';
+      const cols = Math.max(2, Math.floor(b.w / 34)), rows = Math.max(2, Math.floor(b.h / 34));
+      for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
+        if ((i * 7 + j * 13 + b.floors) % 3 === 0) continue;
+        ctx.fillRect(b.x + 10 + i * 32, b.y + 10 + j * 32, 15, 11);
+      }
+      if (b.sign && lit) {
+        ctx.save();
+        ctx.shadowColor = b.neon; ctx.shadowBlur = 18;
+        ctx.fillStyle = b.neon; ctx.fillRect(b.x + 8, b.y + 6, Math.min(90, b.w - 16), 7);
+        ctx.restore();
+      }
+    }
+    // Landmark name boards.
+    ctx.font = 'bold 15px system-ui, sans-serif'; ctx.textAlign = 'center';
+    for (const key in city.landmarks) {
+      const L = city.landmarks[key];
+      if (L.x + L.w < x0 || L.x > x1 || L.y + L.h < y0 || L.y > y1) continue;
+      ctx.save(); ctx.shadowColor = L.neon; ctx.shadowBlur = night || dusk ? 16 : 0;
+      ctx.fillStyle = L.neon; ctx.fillText(L.name, L.x + L.w / 2, L.y - 10); ctx.restore();
+      ctx.fillStyle = '#ffd76a'; ctx.fillRect(L.door.x - 5, L.door.y - 5, 10, 10);
+    }
+
+    // Streetlights: warm pools of light along every road after dark.
+    if (night || dusk) {
+      ctx.fillStyle = 'rgba(255,196,92,0.16)';
+      for (const a of C.avenues) for (let y = Math.floor(y0 / 220) * 220; y < y1; y += 220) {
+        ctx.beginPath(); ctx.arc(a - C.roadWidth / 2 - 8, y, 26, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(a + C.roadWidth / 2 + 8, y + 110, 26, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = '#ffc45c';
+      for (const a of C.avenues) for (let y = Math.floor(y0 / 220) * 220; y < y1; y += 220) {
+        ctx.fillRect(a - C.roadWidth / 2 - 10, y - 2, 4, 4);
+        ctx.fillRect(a + C.roadWidth / 2 + 6, y + 108, 4, 4);
+      }
+    }
+
+    // Billboards.
+    ctx.fillStyle = '#10131c';
+    const boards = [[620, 620], [1820, 620], [2420, 1080], [620, 1980], [3020, 1520]];
+    for (const bp of boards) {
+      ctx.fillRect(bp[0], bp[1], 150, 62);
+      ctx.save(); ctx.shadowColor = '#ff4fd8'; ctx.shadowBlur = 14;
+      ctx.fillStyle = '#ff4fd8'; ctx.font = 'bold 17px system-ui'; ctx.fillText('PALMERA', bp[0] + 75, bp[1] + 28);
+      ctx.fillStyle = '#19b8e8'; ctx.font = '12px system-ui'; ctx.fillText('HEAT IS ON', bp[0] + 75, bp[1] + 48); ctx.restore();
+    }
+
+    // Props.
+    for (const p of city.props) {
+      if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+      if (p.kind === 'crate') { ctx.fillStyle = '#9a6a34'; ctx.fillRect(p.x - 10, p.y - 10, 20, 20); ctx.strokeStyle = '#5e3f1c'; ctx.strokeRect(p.x - 10, p.y - 10, 20, 20); }
+      else if (p.kind === 'bench') { ctx.fillStyle = '#5e4632'; ctx.fillRect(p.x - 15, p.y - 5, 30, 10); }
+      else if (p.kind === 'hydrant') { ctx.fillStyle = '#d8362e'; ctx.fillRect(p.x - 5, p.y - 8, 10, 16); }
+      else if (p.kind === 'umbrella') { ctx.fillStyle = '#e86aa8'; ctx.beginPath(); ctx.arc(p.x, p.y, 17, Math.PI, 0); ctx.fill(); ctx.fillStyle = '#ddd'; ctx.fillRect(p.x - 1, p.y, 2, 14); }
+      else { ctx.fillStyle = '#7a4a22'; ctx.beginPath(); ctx.arc(p.x, p.y, 9, 0, Math.PI * 2); ctx.fill(); }
+    }
+    // Palms: trunk plus swaying fronds.
+    for (const palm of city.palms) {
+      if (palm.x < x0 || palm.x > x1 || palm.y < y0 || palm.y > y1) continue;
+      ctx.strokeStyle = '#7a5a34'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(palm.x, palm.y); ctx.lineTo(palm.x + 5, palm.y - 20); ctx.stroke();
+      ctx.strokeStyle = night ? '#1f7a46' : '#2fae5f'; ctx.lineWidth = 3;
+      const sway = Math.sin(time * 1.6 + palm.sway) * 4;
+      for (let f = 0; f < 6; f++) {
+        const a = (f / 6) * Math.PI * 2 + sway * 0.03;
+        ctx.beginPath(); ctx.moveTo(palm.x + 5, palm.y - 20);
+        ctx.lineTo(palm.x + 5 + Math.cos(a) * 22, palm.y - 20 + Math.sin(a) * 12 - 4); ctx.stroke();
       }
     }
   }
 
-  // Lane dashes along every visible street centre.
-  ctx.fillStyle = night > 0.5 ? 'rgba(220,190,90,0.5)' : 'rgba(240,210,110,0.65)';
-  for (let i = 0; i <= CITY_COLS; i++) {
-    const x = streetCenterX(i) - cam.x;
-    if (x < -8 || x > ctx.canvas.width + 8) continue;
-    for (let y = -((cam.y) % 44); y < ctx.canvas.height; y += 44) ctx.fillRect(x - 1, y, 2, 22);
-  }
-  for (let j = 0; j <= CITY_ROWS; j++) {
-    const y = streetCenterY(j) - cam.y;
-    if (y < -8 || y > ctx.canvas.height + 8) continue;
-    for (let x = -((cam.x) % 44); x < ctx.canvas.width; x += 44) ctx.fillRect(x, y - 1, 22, 2);
-  }
-
-  // The bay: animated water along the east edge, foam at the shoreline.
-  const wx = WORLD_W - ROAD - 6 - cam.x;
-  if (wx < ctx.canvas.width) {
-    const grad = ctx.createLinearGradient(Math.max(0, wx), 0, ctx.canvas.width, 0);
-    grad.addColorStop(0, night > 0.5 ? '#14304d' : '#2e7fb8');
-    grad.addColorStop(1, night > 0.5 ? '#0d2438' : '#1f6aa3');
-    ctx.fillStyle = grad;
-    ctx.fillRect(Math.max(0, wx), 0, ctx.canvas.width - Math.max(0, wx), ctx.canvas.height);
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    for (let y = 0; y < ctx.canvas.height; y += 26) {
-      const off = Math.sin(timeMs / 700 + y * 0.05) * 5;
-      ctx.moveTo(wx + 4 + off, y);
-      ctx.lineTo(wx + 22 + off, y);
-    }
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(255,250,235,0.5)';
-    for (let y = -((cam.y) % 34); y < ctx.canvas.height; y += 34) {
-      ctx.fillRect(wx - 3 + Math.sin(timeMs / 600 + y) * 2, y, 5, 2);
-    }
-  }
-}
-
-export function drawBuildings(ctx, cam, night) {
-  const x0 = cam.x - 80, y0 = cam.y - 200, x1 = cam.x + ctx.canvas.width + 80, y1 = cam.y + ctx.canvas.height + 80;
-  const visible = city.buildings.filter(b => b.x + b.w > x0 && b.x < x1 && b.y + b.h > y0 && b.y < y1);
-  visible.sort((a, b) => (a.y + a.h) - (b.y + b.h));
-  for (const b of visible) {
-    const lift = b.height * 0.42;
-    const x = b.x - cam.x, y = b.y - cam.y;
-    // Shadow, then the wall block, then the lifted roof.
-    ctx.fillStyle = 'rgba(10,10,20,0.30)';
-    ctx.fillRect(x + lift * 0.5, y + lift * 0.35, b.w, b.h);
-    ctx.fillStyle = b.wall;
-    ctx.fillRect(x, y - lift, b.w, b.h + lift);
-    ctx.fillStyle = 'rgba(0,0,0,0.22)';
-    ctx.fillRect(x, y + b.h - 3, b.w, 3 + lift * 0.2);
-    ctx.fillStyle = b.roof;
-    ctx.fillRect(x, y - lift, b.w, b.h);
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x + 3, y - lift + 3, b.w - 6, b.h - 6);
-    // Rooftop clutter from the building's own seed.
-    const rr = makeRng(Math.floor(b.seed * 1e6) + 7);
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';
-    const boxes = 1 + Math.floor(rr() * 3);
-    for (let i = 0; i < boxes; i++) {
-      ctx.fillRect(x + 8 + rr() * (b.w - 34), y - lift + 8 + rr() * (b.h - 34), 12 + rr() * 16, 10 + rr() * 12);
-    }
-    if (b.height > 46) {
-      // A water tower or antenna silhouette on the tallest roofs.
-      ctx.fillStyle = 'rgba(0,0,0,0.3)';
-      const ax = x + b.w * (0.25 + rr() * 0.5);
-      ctx.fillRect(ax - 1.5, y - lift - 14, 3, 14);
-      ctx.beginPath(); ctx.arc(ax, y - lift - 15, 2.4, 0, Math.PI * 2); ctx.fill();
-    }
-    if (night > 0.45 && b.height > 30) {
-      // Lit windows speckle the roof edge and south wall after dark.
-      ctx.fillStyle = 'rgba(255,214,120,0.85)';
-      const wins = Math.floor(b.height / 14);
-      for (let i = 0; i < wins; i++) {
-        if (rr() < 0.6) ctx.fillRect(x + 6 + rr() * (b.w - 12), y + b.h - 2 - rr() * lift * 0.5, 3, 3);
-      }
-    }
-    if (night > 0.35 && b.neon) {
-      // Neon signage glows along the south face once the light drops.
-      const flicker = 0.82 + Math.sin(b.seed * 90 + performanceSafeSeed(b)) * 0.06;
-      ctx.save();
-      ctx.globalAlpha = clamp((night - 0.3) * flicker, 0, 1);
-      ctx.font = 'bold 11px "Trebuchet MS", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.shadowColor = b.neon.color;
-      ctx.shadowBlur = 12;
-      ctx.fillStyle = b.neon.color;
-      ctx.fillText(b.neon.text, x + b.w / 2, y + b.h - 8);
-      ctx.restore();
-    }
-    if (b.landmark) {
-      ctx.font = 'bold 13px Georgia, serif';
-      ctx.textAlign = 'center';
-      const label = city.landmarks[b.landmark].name.toUpperCase();
-      const w = ctx.measureText(label).width + 16;
-      ctx.fillStyle = 'rgba(12,14,26,0.82)';
-      ctx.fillRect(x + b.w / 2 - w / 2, y - lift - 24, w, 19);
-      ctx.fillStyle = '#ffd98a';
-      ctx.fillText(label, x + b.w / 2, y - lift - 10);
-      // A warm pool of light at the door.
-      ctx.fillStyle = night > 0.4 ? 'rgba(255,205,110,0.20)' : 'rgba(255,220,150,0.10)';
-      ctx.beginPath();
-      ctx.ellipse(x + b.w / 2, y + b.h + 16, 30, 9, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-}
-
-// Deterministic per-building flicker phase without a clock dependency.
-function performanceSafeSeed(b) {
-  return Math.floor(b.seed * 1000) % 17;
-}
-
-export function drawProps(ctx, cam, night, timeMs) {
-  for (const p of city.props) {
-    const x = p.x - cam.x, y = p.y - cam.y;
-    if (x < -50 || y < -50 || x > ctx.canvas.width + 50 || y > ctx.canvas.height + 50) continue;
-    if (p.kind === 'palm') {
-      ctx.strokeStyle = '#6e5136';
-      ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 3, y - 12); ctx.stroke();
-      ctx.strokeStyle = night > 0.5 ? '#2e6e46' : '#3f9e57';
-      ctx.lineWidth = 3;
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2 + Math.sin(timeMs / 900 + p.x) * 0.08;
-        ctx.beginPath();
-        ctx.moveTo(x + 3, y - 12);
-        ctx.quadraticCurveTo(x + 3 + Math.cos(a) * 12, y - 16 + Math.sin(a) * 5, x + 3 + Math.cos(a) * 19, y - 8 + Math.sin(a) * 10);
-        ctx.stroke();
-      }
-    } else if (p.kind === 'lamp') {
-      ctx.fillStyle = '#22242e';
-      ctx.fillRect(x - 2, y - 10, 4, 12);
-      if (night > 0.4) {
-        const g = ctx.createRadialGradient(x, y - 12, 2, x, y - 12, 32);
-        g.addColorStop(0, 'rgba(255,205,110,0.5)');
-        g.addColorStop(1, 'rgba(255,205,110,0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(x - 32, y - 44, 64, 64);
-      }
-      ctx.fillStyle = '#ffd873';
-      ctx.fillRect(x - 2, y - 14, 4, 4);
-    } else if (p.kind === 'boat') {
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.fillStyle = '#e8e4da';
-      ctx.beginPath();
-      ctx.moveTo(-16, 0); ctx.lineTo(16, 0); ctx.lineTo(10, 7); ctx.lineTo(-10, 7); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#3d6e8a';
-      ctx.fillRect(-7, -7, 14, 7);
-      ctx.restore();
-    } else if (p.kind === 'crate') {
-      ctx.fillStyle = '#8a6a42';
-      ctx.fillRect(x - 7, y - 7, 14, 14);
-      ctx.strokeStyle = 'rgba(40,26,10,0.6)';
-      ctx.lineWidth = 1.6;
-      ctx.strokeRect(x - 7, y - 7, 14, 14);
-      ctx.beginPath(); ctx.moveTo(x - 7, y - 7); ctx.lineTo(x + 7, y + 7); ctx.moveTo(x + 7, y - 7); ctx.lineTo(x - 7, y + 7); ctx.stroke();
-    } else if (p.kind === 'bench') {
-      ctx.fillStyle = '#5d4a33';
-      ctx.fillRect(x - 13, y - 3, 26, 5);
-      ctx.fillRect(x - 13, y - 9, 26, 3);
-      ctx.fillStyle = '#33333c';
-      ctx.fillRect(x - 11, y + 2, 3, 5); ctx.fillRect(x + 8, y + 2, 3, 5);
-    } else if (p.kind === 'hydrant') {
-      ctx.fillStyle = '#c23b3b';
-      ctx.fillRect(x - 3, y - 5, 6, 9);
-      ctx.beginPath(); ctx.arc(x, y - 6, 3, 0, Math.PI * 2); ctx.fill();
-    } else if (p.kind === 'umbrella') {
-      const cols = ['#e8576b', '#3fa7d6', '#f2b33d', '#7bc96f'];
-      ctx.fillStyle = cols[Math.floor((p.hue || 0) * 4) % 4];
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(Math.sin(timeMs / 1400 + p.x) * 0.05);
-      ctx.beginPath();
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        ctx.lineTo(Math.cos(a) * 15, Math.sin(a) * 11);
-      }
-      ctx.closePath(); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      ctx.beginPath(); ctx.arc(0, 0, 4, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-    } else if (p.kind === 'billboard') {
-      ctx.fillStyle = '#26262f';
-      ctx.fillRect(x - 26, y - 8, 52, 18);
-      const cols = ['#ff5e8a', '#29b7e8', '#ffd23d'];
-      ctx.fillStyle = cols[Math.floor((p.hue || 0) * 3) % 3];
-      ctx.fillRect(x - 23, y - 5, 46, 12);
-      ctx.fillStyle = 'rgba(10,10,18,0.75)';
-      ctx.font = 'bold 8px "Trebuchet MS", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('PALMERA', x, y + 4);
-    }
-  }
-}
-
-// ---- Minimap ---------------------------------------------------------------
-
-function buildMinimap() {
-  const scale = 300 / WORLD_W;
-  const c = document.createElement('canvas');
-  c.width = 300;
-  c.height = Math.round(WORLD_H * scale);
-  const g = c.getContext('2d');
-  g.fillStyle = '#2c3247';
-  g.fillRect(0, 0, c.width, c.height);
-  for (const block of city.blocks) {
-    g.fillStyle = block.district === 'beach' ? '#d9bd8a' : GROUND_TINT[block.district];
-    g.fillRect(block.x * scale, block.y * scale, BLOCK * scale, BLOCK * scale);
-  }
-  g.fillStyle = '#2e7fb8';
-  g.fillRect((WORLD_W - ROAD) * scale, 0, ROAD * scale + 4, c.height);
-  // Street grid over the district tints; buildings stay off the map so the
-  // road network reads at a glance.
-  g.strokeStyle = 'rgba(16,18,28,0.55)';
-  g.lineWidth = 1;
-  for (let i = 0; i <= 26; i++) {
-    const x = streetCenterX(i) * scale;
-    g.beginPath(); g.moveTo(x, 0); g.lineTo(x, c.height); g.stroke();
-  }
-  for (let j = 0; j <= 19; j++) {
-    const y = streetCenterY(j) * scale;
-    g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke();
-  }
-  g.fillStyle = '#ffd23d';
-  for (const spot of Object.values(city.landmarks)) {
-    g.beginPath(); g.arc(spot.door.x * scale, spot.door.y * scale, 2.2, 0, Math.PI * 2); g.fill();
-  }
-  city.minimap = c;
-  city.minimapScale = scale;
-}
-
-export function worldToMinimap(x, y) {
-  const s = city.minimapScale || 300 / WORLD_W;
-  return [x * s, y * s];
-}
-
-export { clamp };
+  global.PalmeraCity = { build: buildCity, draw: drawCity };
+})(typeof window !== 'undefined' ? window : globalThis);
