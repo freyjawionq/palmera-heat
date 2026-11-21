@@ -2,16 +2,17 @@
 // Generates the blocks, buildings, landmarks, props and road layout once,
 // and draws the visible slice each frame. Also prerenders the minimap.
 
-import { BLOCK, ROAD, PITCH, CITY_COLS, CITY_ROWS, WORLD_W, WORLD_H, DISTRICTS } from './config.js';
+import { BLOCK, ROAD, PITCH, CITY_COLS, CITY_ROWS, WORLD_W, WORLD_H, DISTRICTS, NEON_SIGNS } from './config.js';
 import { makeRng, pick, randRange, clamp } from './utils.js';
 
 export const city = {
-  buildings: [],     // {x,y,w,h,height,roof,wall,district,landmark|null,seed}
-  props: [],         // {x,y,kind} palms, lamps, crates, boats, benches
+  buildings: [],     // {x,y,w,h,height,roof,wall,district,landmark|null,seed,neon}
+  props: [],         // {x,y,kind} palms, lamps, crates, boats, benches…
   solids: [],        // rects that block movement (buildings + solid props)
   landmarks: {},     // id -> {id,name,x,y,door:{x,y},district}
   blocks: [],        // per-block info for drawing ground variety
   minimap: null,     // offscreen canvas, drawn once
+  minimapScale: 0,
 };
 
 function districtAt(col, row) {
@@ -42,6 +43,12 @@ export function isOnSand(x, y) {
   return x > blockOriginX(CITY_COLS - 2) - ROAD;
 }
 
+export function districtNameAt(x, y) {
+  const col = clamp(Math.floor(x / PITCH), 0, CITY_COLS - 1);
+  const row = clamp(Math.floor(y / PITCH), 0, CITY_ROWS - 1);
+  return DISTRICTS[districtAt(col, row)].name;
+}
+
 // The named places the story visits. Positions snap to real blocks below.
 const LANDMARK_SPOTS = [
   { id: 'warehouse', name: "Marisol's Warehouse", col: 20, row: 15, district: 'marina' },
@@ -54,6 +61,8 @@ const LANDMARK_SPOTS = [
   { id: 'hospital', name: 'St. Solana Hospital', col: 7, row: 8, district: 'oldtown' },
   { id: 'ferry', name: 'Skyport Ferry Pier', col: 5, row: 17, district: 'airport' },
   { id: 'hotel', name: 'The Coral Crown Hotel', col: 21, row: 5, district: 'neon' },
+  { id: 'casino', name: 'Velvet Oro Casino', col: 19, row: 4, district: 'neon' },
+  { id: 'lighthouse', name: 'Palmera Light', col: 24, row: 16, district: 'beach' },
 ];
 
 export function generateCity() {
@@ -66,6 +75,7 @@ export function generateCity() {
 
   const landmarkBlocks = new Map();
   for (const spot of LANDMARK_SPOTS) landmarkBlocks.set(spot.col + ',' + spot.row, spot);
+  let neonIdx = 0;
 
   for (let row = 0; row < CITY_ROWS; row++) {
     for (let col = 0; col < CITY_COLS; col++) {
@@ -75,16 +85,18 @@ export function generateCity() {
       const spot = landmarkBlocks.get(col + ',' + row);
 
       if (district === 'beach') {
-        // Open sand with palms, huts and the boardwalk; no towers here.
+        // Open sand with palms, umbrellas, huts and the boardwalk; no towers.
         const palms = 2 + Math.floor(rng() * 3);
         for (let i = 0; i < palms; i++) {
           const px = bx + randRange(rng, 16, BLOCK - 16), py = by + randRange(rng, 16, BLOCK - 16);
           city.props.push({ x: px, y: py, kind: 'palm' });
           city.solids.push({ x: px - 5, y: py - 5, w: 10, h: 10 });
         }
+        if (rng() < 0.7) city.props.push({ x: bx + randRange(rng, 20, BLOCK - 20), y: by + randRange(rng, 20, BLOCK - 20), kind: 'umbrella', hue: rng() });
+        if (rng() < 0.5) city.props.push({ x: bx + randRange(rng, 14, BLOCK - 30), y: by + BLOCK - 12, kind: 'bench' });
         if (spot) addLandmark(spot, bx, by, rng, 26);
         else if (rng() < 0.4) {
-          const hut = { x: bx + 34, y: by + 40, w: 62, h: 44, height: 12, roof: '#d9b380', wall: '#9a7c52', district, landmark: null, seed: rng() };
+          const hut = { x: bx + 34, y: by + 40, w: 62, h: 44, height: 12, roof: '#d9b380', wall: '#9a7c52', district, landmark: null, seed: rng(), neon: null };
           city.buildings.push(hut); city.solids.push(hut);
         }
         continue;
@@ -92,7 +104,6 @@ export function generateCity() {
 
       if (district === 'airport' && row >= CITY_ROWS - 2 && col >= 1 && col <= 5) {
         // The runway strip: open asphalt, marked in drawGround.
-        if (col === 3 && row === CITY_ROWS - 2 && !spot) { /* keep clear */ }
         if (spot) addLandmark(spot, bx, by, rng, 20);
         continue;
       }
@@ -109,24 +120,37 @@ export function generateCity() {
       for (let s = 0; s < split; s++) {
         const w = split === 2 ? (BLOCK - 30) / 2 : BLOCK - 26;
         const h = BLOCK - 26;
+        const neon = (district === 'neon' || district === 'marina') && rng() < 0.4
+          ? { text: NEON_SIGNS[neonIdx++ % NEON_SIGNS.length], color: DISTRICTS[district].neon } : null;
         const b = {
           x: bx + 13 + s * ((BLOCK - 30) / 2 + 4), y: by + 13, w, h,
           height: Math.max(12, tall * randRange(rng, 0.75, 1.15)),
           roof: pick(rng, DISTRICTS[district].roof), wall: DISTRICTS[district].wall,
-          district, landmark: null, seed: rng(),
+          district, landmark: null, seed: rng(), neon,
         };
         city.buildings.push(b);
         city.solids.push(b);
       }
-      // Street lamps on the block corners, palms in the sunny districts.
+      // Street furniture: lamps on corners, palms in the sunny districts,
+      // crates and hydrants scattered where the alleys would be.
       if (rng() < 0.7) city.props.push({ x: bx - 6, y: by - 6, kind: 'lamp' });
+      if (rng() < 0.35) city.props.push({ x: bx + BLOCK + 4, y: by + BLOCK + 4, kind: 'lamp' });
       if ((district === 'neon' || district === 'marina') && rng() < 0.55) {
         const px = bx + randRange(rng, 8, BLOCK - 8), py = by + BLOCK - 4;
         city.props.push({ x: px, y: py, kind: 'palm' });
         city.solids.push({ x: px - 5, y: py - 5, w: 10, h: 10 });
       }
+      if (rng() < 0.3) {
+        const cx = bx + randRange(rng, 6, BLOCK - 20), cy = by + randRange(rng, 6, BLOCK - 20);
+        city.props.push({ x: cx, y: cy, kind: 'crate' });
+        city.solids.push({ x: cx - 6, y: cy - 6, w: 12, h: 12 });
+      }
+      if (rng() < 0.22) city.props.push({ x: bx - 8, y: by + randRange(rng, 10, BLOCK - 10), kind: 'hydrant' });
       if (district === 'marina' && rng() < 0.6) {
         city.props.push({ x: bx + randRange(rng, 14, BLOCK - 30), y: by + randRange(rng, 14, BLOCK - 20), kind: 'boat' });
+      }
+      if (district === 'downtown' && rng() < 0.28) {
+        city.props.push({ x: bx + BLOCK / 2, y: by - 10, kind: 'billboard', hue: rng() });
       }
     }
   }
@@ -138,6 +162,7 @@ function addLandmark(spot, bx, by, rng, height) {
     x: bx + 10, y: by + 12, w: BLOCK - 20, h: BLOCK - 30,
     height, roof: pick(rng, DISTRICTS[spot.district].roof), wall: DISTRICTS[spot.district].wall,
     district: spot.district, landmark: spot.id, seed: rng(),
+    neon: spot.district === 'neon' ? { text: spot.name.split(' ')[0].toUpperCase(), color: DISTRICTS.neon.neon } : null,
   };
   city.buildings.push(b);
   city.solids.push(b);
@@ -146,6 +171,9 @@ function addLandmark(spot, bx, by, rng, height) {
     x: b.x + b.w / 2, y: b.y + b.h / 2,
     door: { x: b.x + b.w / 2, y: b.y + b.h + 16 },
   };
+  // A lamp flanks every landmark door so night arrivals still read clearly.
+  city.props.push({ x: b.x + 6, y: b.y + b.h + 14, kind: 'lamp' });
+  city.props.push({ x: b.x + b.w - 6, y: b.y + b.h + 14, kind: 'lamp' });
 }
 
 // ---- Drawing -------------------------------------------------------------
@@ -158,7 +186,7 @@ const GROUND_TINT = {
 
 export function drawGround(ctx, cam, night, timeMs) {
   // Streets are the base layer everywhere.
-  ctx.fillStyle = night > 0.5 ? '#232733' : '#3c414d';
+  ctx.fillStyle = night > 0.5 ? '#20242f' : '#3c414d';
   ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
 
   const c0 = Math.max(0, Math.floor(cam.x / PITCH)), c1 = Math.min(CITY_COLS - 1, Math.floor((cam.x + ctx.canvas.width) / PITCH));
@@ -177,9 +205,32 @@ export function drawGround(ctx, cam, night, timeMs) {
       }
       ctx.fillStyle = GROUND_TINT[block.district];
       ctx.fillRect(x, y, s, s);
-      // A worn inner lot tone so blocks do not read as flat slabs.
+      // A worn inner lot tone so blocks do not read as flat slabs, plus a
+      // sidewalk rim that separates lot from street at a glance.
       ctx.fillStyle = 'rgba(0,0,0,0.10)';
       ctx.fillRect(x + 8, y + 8, s - 16, s - 16);
+      ctx.strokeStyle = night > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.13)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 3, y + 3, s - 6, s - 6);
+      if (block.district === 'beach') {
+        ctx.fillStyle = 'rgba(160,125,70,0.25)';
+        const rr = makeRng(Math.floor(block.seed * 1e6) + 3);
+        for (let i = 0; i < 4; i++) ctx.fillRect(x + 12 + rr() * (s - 30), y + 12 + rr() * (s - 30), 9, 3);
+      }
+    }
+  }
+
+  // Crosswalk stripes at the visible intersections.
+  ctx.fillStyle = night > 0.5 ? 'rgba(235,235,240,0.28)' : 'rgba(245,245,250,0.4)';
+  for (let i = c0; i <= c1 + 1; i++) {
+    for (let j = r0; j <= r1 + 1; j++) {
+      const cx = streetCenterX(i) - cam.x, cy = streetCenterY(j) - cam.y;
+      if (cx < -70 || cy < -70 || cx > ctx.canvas.width + 70 || cy > ctx.canvas.height + 70) continue;
+      for (let sIdx = -2; sIdx <= 2; sIdx++) {
+        if (sIdx === 0) continue;
+        ctx.fillRect(cx + sIdx * 11 - 3, cy - ROAD / 2 + 3, 6, 9);
+        ctx.fillRect(cx - ROAD / 2 + 3, cy + sIdx * 11 - 3, 9, 6);
+      }
     }
   }
 
@@ -196,7 +247,7 @@ export function drawGround(ctx, cam, night, timeMs) {
     for (let x = -((cam.x) % 44); x < ctx.canvas.width; x += 44) ctx.fillRect(x, y - 1, 22, 2);
   }
 
-  // The bay: animated water along the east edge.
+  // The bay: animated water along the east edge, foam at the shoreline.
   const wx = WORLD_W - ROAD - 6 - cam.x;
   if (wx < ctx.canvas.width) {
     const grad = ctx.createLinearGradient(Math.max(0, wx), 0, ctx.canvas.width, 0);
@@ -213,6 +264,10 @@ export function drawGround(ctx, cam, night, timeMs) {
       ctx.lineTo(wx + 22 + off, y);
     }
     ctx.stroke();
+    ctx.fillStyle = 'rgba(255,250,235,0.5)';
+    for (let y = -((cam.y) % 34); y < ctx.canvas.height; y += 34) {
+      ctx.fillRect(wx - 3 + Math.sin(timeMs / 600 + y) * 2, y, 5, 2);
+    }
   }
 }
 
@@ -242,6 +297,13 @@ export function drawBuildings(ctx, cam, night) {
     for (let i = 0; i < boxes; i++) {
       ctx.fillRect(x + 8 + rr() * (b.w - 34), y - lift + 8 + rr() * (b.h - 34), 12 + rr() * 16, 10 + rr() * 12);
     }
+    if (b.height > 46) {
+      // A water tower or antenna silhouette on the tallest roofs.
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      const ax = x + b.w * (0.25 + rr() * 0.5);
+      ctx.fillRect(ax - 1.5, y - lift - 14, 3, 14);
+      ctx.beginPath(); ctx.arc(ax, y - lift - 15, 2.4, 0, Math.PI * 2); ctx.fill();
+    }
     if (night > 0.45 && b.height > 30) {
       // Lit windows speckle the roof edge and south wall after dark.
       ctx.fillStyle = 'rgba(255,214,120,0.85)';
@@ -249,6 +311,19 @@ export function drawBuildings(ctx, cam, night) {
       for (let i = 0; i < wins; i++) {
         if (rr() < 0.6) ctx.fillRect(x + 6 + rr() * (b.w - 12), y + b.h - 2 - rr() * lift * 0.5, 3, 3);
       }
+    }
+    if (night > 0.35 && b.neon) {
+      // Neon signage glows along the south face once the light drops.
+      const flicker = 0.82 + Math.sin(b.seed * 90 + performanceSafeSeed(b)) * 0.06;
+      ctx.save();
+      ctx.globalAlpha = clamp((night - 0.3) * flicker, 0, 1);
+      ctx.font = 'bold 11px "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.shadowColor = b.neon.color;
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = b.neon.color;
+      ctx.fillText(b.neon.text, x + b.w / 2, y + b.h - 8);
+      ctx.restore();
     }
     if (b.landmark) {
       ctx.font = 'bold 13px Georgia, serif';
@@ -259,14 +334,24 @@ export function drawBuildings(ctx, cam, night) {
       ctx.fillRect(x + b.w / 2 - w / 2, y - lift - 24, w, 19);
       ctx.fillStyle = '#ffd98a';
       ctx.fillText(label, x + b.w / 2, y - lift - 10);
+      // A warm pool of light at the door.
+      ctx.fillStyle = night > 0.4 ? 'rgba(255,205,110,0.20)' : 'rgba(255,220,150,0.10)';
+      ctx.beginPath();
+      ctx.ellipse(x + b.w / 2, y + b.h + 16, 30, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
+}
+
+// Deterministic per-building flicker phase without a clock dependency.
+function performanceSafeSeed(b) {
+  return Math.floor(b.seed * 1000) % 17;
 }
 
 export function drawProps(ctx, cam, night, timeMs) {
   for (const p of city.props) {
     const x = p.x - cam.x, y = p.y - cam.y;
-    if (x < -40 || y < -40 || x > ctx.canvas.width + 40 || y > ctx.canvas.height + 40) continue;
+    if (x < -50 || y < -50 || x > ctx.canvas.width + 50 || y > ctx.canvas.height + 50) continue;
     if (p.kind === 'palm') {
       ctx.strokeStyle = '#6e5136';
       ctx.lineWidth = 4;
@@ -284,11 +369,11 @@ export function drawProps(ctx, cam, night, timeMs) {
       ctx.fillStyle = '#22242e';
       ctx.fillRect(x - 2, y - 10, 4, 12);
       if (night > 0.4) {
-        const g = ctx.createRadialGradient(x, y - 12, 2, x, y - 12, 30);
+        const g = ctx.createRadialGradient(x, y - 12, 2, x, y - 12, 32);
         g.addColorStop(0, 'rgba(255,205,110,0.5)');
         g.addColorStop(1, 'rgba(255,205,110,0)');
         ctx.fillStyle = g;
-        ctx.fillRect(x - 30, y - 42, 60, 60);
+        ctx.fillRect(x - 32, y - 44, 64, 64);
       }
       ctx.fillStyle = '#ffd873';
       ctx.fillRect(x - 2, y - 14, 4, 4);
@@ -301,6 +386,48 @@ export function drawProps(ctx, cam, night, timeMs) {
       ctx.fillStyle = '#3d6e8a';
       ctx.fillRect(-7, -7, 14, 7);
       ctx.restore();
+    } else if (p.kind === 'crate') {
+      ctx.fillStyle = '#8a6a42';
+      ctx.fillRect(x - 7, y - 7, 14, 14);
+      ctx.strokeStyle = 'rgba(40,26,10,0.6)';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(x - 7, y - 7, 14, 14);
+      ctx.beginPath(); ctx.moveTo(x - 7, y - 7); ctx.lineTo(x + 7, y + 7); ctx.moveTo(x + 7, y - 7); ctx.lineTo(x - 7, y + 7); ctx.stroke();
+    } else if (p.kind === 'bench') {
+      ctx.fillStyle = '#5d4a33';
+      ctx.fillRect(x - 13, y - 3, 26, 5);
+      ctx.fillRect(x - 13, y - 9, 26, 3);
+      ctx.fillStyle = '#33333c';
+      ctx.fillRect(x - 11, y + 2, 3, 5); ctx.fillRect(x + 8, y + 2, 3, 5);
+    } else if (p.kind === 'hydrant') {
+      ctx.fillStyle = '#c23b3b';
+      ctx.fillRect(x - 3, y - 5, 6, 9);
+      ctx.beginPath(); ctx.arc(x, y - 6, 3, 0, Math.PI * 2); ctx.fill();
+    } else if (p.kind === 'umbrella') {
+      const cols = ['#e8576b', '#3fa7d6', '#f2b33d', '#7bc96f'];
+      ctx.fillStyle = cols[Math.floor((p.hue || 0) * 4) % 4];
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.sin(timeMs / 1400 + p.x) * 0.05);
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        ctx.lineTo(Math.cos(a) * 15, Math.sin(a) * 11);
+      }
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.beginPath(); ctx.arc(0, 0, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    } else if (p.kind === 'billboard') {
+      ctx.fillStyle = '#26262f';
+      ctx.fillRect(x - 26, y - 8, 52, 18);
+      const cols = ['#ff5e8a', '#29b7e8', '#ffd23d'];
+      ctx.fillStyle = cols[Math.floor((p.hue || 0) * 3) % 3];
+      ctx.fillRect(x - 23, y - 5, 46, 12);
+      ctx.fillStyle = 'rgba(10,10,18,0.75)';
+      ctx.font = 'bold 8px "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('PALMERA', x, y + 4);
     }
   }
 }

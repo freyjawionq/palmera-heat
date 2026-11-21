@@ -1,6 +1,10 @@
-// collision-dedupe.test.mjs — regression test for candidate #3:
-// car-to-car crash damage and crash events are billed at most once per
-// unordered car pair per collideCarWithWorld call.
+// collision-dedupe.test.mjs — regression tests for the rebuilt game:
+//  1–3. Car-to-car crash damage and crash events are billed at most once
+//       per unordered car pair per collideCarWithWorld call, and world
+//       collision behaviour matches its measured baseline exactly.
+//  4–5. The rebuild's contracts: every landmark the story and the
+//       screenshot tool rely on exists with a door, and the widened
+//       vehicle roster (pickup, convertible) builds drivable cars.
 //
 // Measured baseline (pre-fix code, same setups as below): the two-sedan
 // overlap produced 3 crash events in ONE call, billing damage three
@@ -22,7 +26,7 @@ globalThis.document = {
   }),
 };
 
-const { makeCar, collideCarWithWorld, traffic } = await import('../game/src/vehicles.js');
+const { makeCar, collideCarWithWorld, traffic, CAR_TYPES } = await import('../game/src/vehicles.js');
 const { city, generateCity, streetCenterX, streetCenterY } = await import('../game/src/city.js');
 
 generateCity();
@@ -89,4 +93,28 @@ test('world collision behaviour is unchanged', () => {
   assert.ok(events.every(e => e.kind === 'crash' && !e.other), 'world events must not name another car');
   near(car.hp, 84.38);
   near(car.speed, 14.8176);
+});
+
+test('story and screenshot landmarks all exist with doors', () => {
+  // main.js staging drives the player to the showroom and warehouse
+  // doors; the story chain visits every id in the mission table.
+  for (const id of ['warehouse', 'fishmarket', 'boardwalk', 'safehouse', 'showroom', 'garage', 'police', 'hospital', 'ferry', 'hotel', 'casino', 'lighthouse']) {
+    const spot = city.landmarks[id];
+    assert.ok(spot, `missing landmark ${id}`);
+    assert.ok(Number.isFinite(spot.door.x) && Number.isFinite(spot.door.y), `${id} door must be a position`);
+  }
+});
+
+test('the widened vehicle roster builds complete cars', () => {
+  for (const type of ['sedan', 'taxi', 'sport', 'muscle', 'van', 'truck', 'pickup', 'convertible']) {
+    assert.ok(CAR_TYPES[type], `missing car type ${type}`);
+    assert.ok(CAR_TYPES[type].colors.length >= 1, `${type} needs at least one colour`);
+    const car = makeCar(type, 100, 100, 0, null);
+    assert.equal(car.type, type);
+    assert.equal(car.hp, 100);
+    assert.ok(car.len > 0 && car.wid > 0, `${type} needs a body size`);
+  }
+  // Variety check: the rebuild promises more colours than a single paint.
+  const allColors = new Set(Object.values(CAR_TYPES).flatMap(t => t.colors));
+  assert.ok(allColors.size >= 20, `expected a broad palette, got ${allColors.size} colours`);
 });

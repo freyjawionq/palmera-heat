@@ -9,6 +9,17 @@ export function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
+// Smoothstep easing for camera moves and fades: slow at both ends.
+export function smooth(t) {
+  const x = clamp(t, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+// Frame-rate independent damping factor: 1 at dt = 0, approaching 1 as dt grows.
+export function damp(rate, dt) {
+  return 1 - Math.exp(-rate * dt);
+}
+
 export function dist(x1, y1, x2, y2) {
   const dx = x2 - x1, dy = y2 - y1;
   return Math.sqrt(dx * dx + dy * dy);
@@ -52,6 +63,10 @@ export function pick(rng, list) {
 
 export function randRange(rng, lo, hi) {
   return lo + rng() * (hi - lo);
+}
+
+export function randInt(rng, lo, hi) {
+  return lo + Math.floor(rng() * (hi - lo + 1));
 }
 
 // Circle vs axis-aligned rect overlap test.

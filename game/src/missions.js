@@ -2,6 +2,7 @@
 // plus the repeatable taxi fares that keep a wheelman fed afterwards.
 // A mission is a list of steps; the runner walks the player through them,
 // and the HUD reads the runner for its objective line and map marker.
+// Jobs finished inside their par pace pay a clean-run bonus on top.
 
 import { dist, clamp } from './utils.js';
 import { city } from './city.js';
@@ -9,7 +10,7 @@ import { makePed } from './pedestrians.js';
 
 export const STORY = [
   {
-    id: 'welcome', title: 'Welcome to Palmera', giver: 'Marisol Vega', reward: 150,
+    id: 'welcome', title: 'Welcome to Palmera', giver: 'Marisol Vega', reward: 150, par: 150,
     intro: [
       'Marisol: Rafe Costa. Heard you can drive anything with wheels.',
       'Marisol: Start simple. Take the grey sedan outside, and let the fish market see your face.',
@@ -21,7 +22,7 @@ export const STORY = [
     outro: 'Marisol: Not bad. The city might keep you.',
   },
   {
-    id: 'coldboxes', title: 'Cold Boxes', giver: 'Marisol Vega', reward: 300,
+    id: 'coldboxes', title: 'Cold Boxes', giver: 'Marisol Vega', reward: 300, par: 240,
     intro: [
       'Marisol: Three crates of "fish" that cannot sit in the sun.',
       'Marisol: Market first, then the Coral Crown, then the boardwalk cafe. Fast, but whole.',
@@ -34,7 +35,7 @@ export const STORY = [
     outro: 'Marisol: Cold boxes, warm money. Good.',
   },
   {
-    id: 'papertrail', title: 'Paper Trail', giver: 'Marisol Vega', reward: 250,
+    id: 'papertrail', title: 'Paper Trail', giver: 'Marisol Vega', reward: 250, par: 240,
     intro: [
       'Marisol: Tito Marlowe owes me a ledger and three months of excuses.',
       'Marisol: He sunbathes at the boardwalk with two friends. Collect. Hands are fine.',
@@ -46,7 +47,7 @@ export const STORY = [
     outro: 'Marisol: The ledger, and Tito keeps his teeth. Mostly.',
   },
   {
-    id: 'sirens', title: 'Sirens', giver: 'Marisol Vega', reward: 200,
+    id: 'sirens', title: 'Sirens', giver: 'Marisol Vega', reward: 200, par: 210,
     intro: [
       'Marisol: That noise? That is the bill for the boardwalk, cariño.',
       'Marisol: Lose them. Then lie low at the Old Town safehouse.',
@@ -58,7 +59,7 @@ export const STORY = [
     outro: 'Marisol: Quiet streets again. You learn fast.',
   },
   {
-    id: 'azure', title: 'The Azure GT', giver: 'Marisol Vega', reward: 600,
+    id: 'azure', title: 'The Azure GT', giver: 'Marisol Vega', reward: 600, par: 300,
     intro: [
       'Marisol: Azure Motors keeps a one-off GT the colour of the bay.',
       'Marisol: Tonight it changes owners. Bring it to Vega\'s Garage. The alarm will sing.',
@@ -71,7 +72,7 @@ export const STORY = [
     outro: 'Marisol: Look at her. The bay, parked in my garage.',
   },
   {
-    id: 'lastferry', title: 'Last Ferry', giver: 'Marisol Vega', reward: 1000,
+    id: 'lastferry', title: 'Last Ferry', giver: 'Marisol Vega', reward: 1000, par: 330,
     intro: [
       'Marisol: One last run, Rafe. The Skyport ferry leaves with or without you.',
       'Marisol: Hit every flare I lit across town, then the pier. Half the city will watch.',
@@ -91,11 +92,14 @@ export const runner = {
   active: false,
   done: false,        // whole story finished
   stepTimer: 0,
+  elapsed: 0,         // seconds on the active job, for the par bonus
   thugs: [],
   storyCar: null,
+  azureCar: null,
   bannerQueue: [],
-  fare: null,         // active taxi fare {ped, dest, destName, phase}
+  fare: null,         // active taxi fare {ped, dest, destName, phase, startedAt}
   faresDone: 0,
+  bonuses: 0,         // clean-run bonuses earned across the story
 };
 
 export function currentMission() {
@@ -150,9 +154,10 @@ export function tryStartMission(api) {
   if (!m || runner.active || runner.done) return false;
   runner.active = true;
   runner.step = 0;
+  runner.elapsed = 0;
   beginStep(api);
   for (const line of m.intro) runner.bannerQueue.push({ kind: 'talk', text: line });
-  api.banner(m.title, 'A job from ' + m.giver);
+  api.banner(m.title, 'A job from ' + m.giver + ' — $' + m.reward);
   api.sound('phone');
   return true;
 }
@@ -197,11 +202,15 @@ function completeMission(api) {
   const m = currentMission();
   runner.active = false;
   runner.step = 0;
-  api.giveMoney(m.reward);
+  // Clean-run bonus: a quarter on top for beating the job's par pace.
+  const bonus = m.par && runner.elapsed > 0 && runner.elapsed <= m.par ? Math.round(m.reward * 0.25) : 0;
+  if (bonus > 0) runner.bonuses++;
+  api.giveMoney(m.reward + bonus);
   runner.bannerQueue.push({ kind: 'talk', text: m.outro });
-  api.banner('Job complete', m.title + ' — ' + '$' + m.reward);
+  api.banner('Job complete', m.title + ' — $' + m.reward + (bonus > 0 ? ' + $' + bonus + ' clean-run bonus' : ''));
   api.sound('sting');
   runner.index++;
+  runner.elapsed = 0;
   if (runner.index >= STORY.length) {
     runner.done = true;
     api.banner('PALMERA HEAT', 'Story complete — free roam unlocked');
@@ -214,6 +223,7 @@ function failStep(api, why) {
   api.sound('fail');
   runner.active = false;
   runner.step = 0;
+  runner.elapsed = 0;
   runner.thugs = [];
 }
 
@@ -222,6 +232,7 @@ export function updateMissions(dt, api) {
   // Taxi fares tick along beside the story.
   updateFare(dt, api);
   if (!step) return;
+  runner.elapsed += dt;
   const player = api.player;
 
   if (step.kind === 'timed') {
@@ -291,8 +302,10 @@ function updateThugs(dt, api) {
     if (d > 24) {
       const a = Math.atan2(player.y - thug.y, player.x - thug.x);
       thug.angle = a;
-      thug.x += Math.cos(a) * 118 * dt;
-      thug.y += Math.sin(a) * 118 * dt;
+      // Bruno and Cass flank a little instead of queueing in a line.
+      const flank = thug.name === 'Bruno' ? 0.5 : thug.name === 'Cass' ? -0.5 : 0;
+      thug.x += Math.cos(a + flank * 0.3) * 118 * dt;
+      thug.y += Math.sin(a + flank * 0.3) * 118 * dt;
     } else {
       thug.timer -= dt;
       if (thug.timer <= 0) {
@@ -309,7 +322,7 @@ export function thugTargets() {
 
 // ---- Taxi fares: the living after the story -------------------------------
 
-const FARE_SPOTS = ['fishmarket', 'hotel', 'boardwalk', 'garage', 'hospital', 'showroom', 'safehouse', 'ferry'];
+const FARE_SPOTS = ['fishmarket', 'hotel', 'boardwalk', 'garage', 'hospital', 'showroom', 'safehouse', 'ferry', 'casino'];
 
 export function updateFare(dt, api) {
   const player = api.player;
@@ -318,13 +331,13 @@ export function updateFare(dt, api) {
     if (player.mode === 'car' && api.rng() < dt * 0.05) {
       const spotId = FARE_SPOTS[Math.floor(api.rng() * FARE_SPOTS.length)];
       const spot = city.landmarks[spotId];
-      if (dist(player.x, player.y, spot.door.x, spot.door.y) < 300) {
+      if (spot && dist(player.x, player.y, spot.door.x, spot.door.y) < 300) {
         const ped = api.pedNear(spot.door.x, spot.door.y);
         if (ped) {
           let destId = FARE_SPOTS[Math.floor(api.rng() * FARE_SPOTS.length)];
           if (destId === spotId) destId = spotId === 'hotel' ? 'fishmarket' : 'hotel';
           const dest = city.landmarks[destId];
-          runner.fare = { ped, dest: dest.door, destName: dest.name, phase: 'pickup' };
+          runner.fare = { ped, dest: dest.door, destName: dest.name, phase: 'pickup', clock: 0 };
           api.banner('Fare hailed', 'Pick up the passenger by ' + spot.name);
         }
       }
@@ -332,21 +345,28 @@ export function updateFare(dt, api) {
     return;
   }
   const fare = runner.fare;
+  fare.clock += dt;
   if (fare.phase === 'pickup') {
     if (player.mode !== 'car') { runner.fare = null; return; }
     if (dist(player.x, player.y, fare.ped.x, fare.ped.y) < 40 && Math.abs(player.car.speed) < 12) {
       fare.phase = 'drive';
+      fare.clock = 0;
       fare.ped.state = 'gone';
       api.banner('Fare aboard', 'Drive to ' + fare.destName);
-      api.sound('cash');
+      api.sound('pickup');
     }
   } else {
     if (player.mode !== 'car') { runner.fare = null; api.banner('Fare lost', 'The passenger bailed'); return; }
     if (dist(player.x, player.y, fare.dest.x, fare.dest.y) < 58 && Math.abs(player.car.speed) < 26) {
-      const pay = 40 + Math.round(dist(fare.ped.x, fare.ped.y, fare.dest.x, fare.dest.y) / 22);
-      api.giveMoney(pay);
+      const trip = dist(fare.ped.x, fare.ped.y, fare.dest.x, fare.dest.y);
+      const base = 40 + Math.round(trip / 22);
+      // A tip for a brisk, whole-car arrival; nothing for a wreck.
+      const brisk = fare.clock < trip / 9;
+      const whole = player.car && player.car.hp > 55;
+      const tip = brisk && whole ? Math.round(base * 0.5) : 0;
+      api.giveMoney(base + tip);
       runner.faresDone++;
-      api.banner('Fare paid', '+$' + pay);
+      api.banner('Fare paid', '+$' + base + (tip > 0 ? ' + $' + tip + ' tip' : ''));
       api.sound('cash');
       runner.fare = null;
     }
@@ -354,7 +374,7 @@ export function updateFare(dt, api) {
 }
 
 export function saveState() {
-  return { index: runner.index, done: runner.done, faresDone: runner.faresDone };
+  return { index: runner.index, done: runner.done, faresDone: runner.faresDone, bonuses: runner.bonuses };
 }
 
 export function loadState(data) {
@@ -362,5 +382,6 @@ export function loadState(data) {
   runner.index = clamp(data.index ?? -1, -1, STORY.length);
   runner.done = !!data.done || runner.index >= STORY.length;
   runner.faresDone = data.faresDone || 0;
+  runner.bonuses = data.bonuses || 0;
   if (runner.index < 0) runner.index = 0;
 }

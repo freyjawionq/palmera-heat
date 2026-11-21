@@ -8,11 +8,13 @@ export class SoundBank {
     this.master = null;
     this.muted = false;
     this.engineOsc = null;
+    this.engineOsc2 = null;
     this.engineGain = null;
     this.sirenOsc = null;
     this.sirenGain = null;
     this.musicTimer = 0;
     this.chordStep = 0;
+    this.bassStep = 0;
   }
 
   ensure() {
@@ -75,10 +77,13 @@ export class SoundBank {
   door() { this.tone(180, 0.07, 'sine', 0.3, 90); this.noise(0.05, 0.2, 900, 0.02); }
   cash() { this.tone(1320, 0.09, 'triangle', 0.3); this.tone(1760, 0.14, 'triangle', 0.3, null, 0.07); }
   phone() { this.tone(1046, 0.12, 'sine', 0.25); this.tone(1046, 0.12, 'sine', 0.25, null, 0.18); }
+  honk() { this.tone(392, 0.16, 'square', 0.12); this.tone(494, 0.16, 'square', 0.1, null, 0.01); }
+  pickup() { this.tone(659, 0.08, 'triangle', 0.22); this.tone(988, 0.12, 'triangle', 0.22, null, 0.06); }
   sting() {
     this.tone(392, 0.16, 'triangle', 0.35);
     this.tone(523, 0.16, 'triangle', 0.35, null, 0.13);
     this.tone(659, 0.3, 'triangle', 0.4, null, 0.26);
+    this.tone(784, 0.42, 'triangle', 0.3, null, 0.39);
   }
   fail() { this.tone(330, 0.2, 'sawtooth', 0.25, 220); this.tone(220, 0.35, 'sawtooth', 0.25, 147, 0.16); }
   sirenBlip() { this.tone(880, 0.14, 'triangle', 0.2, 660); }
@@ -89,39 +94,50 @@ export class SoundBank {
       punch: this.punch, hurt: this.hurt, shot: this.shot, dryFire: this.dryFire,
       hitCar: this.hitCar, glass: this.glass, door: this.door, cash: this.cash,
       phone: this.phone, sting: this.sting, fail: this.fail, sirenBlip: this.sirenBlip,
+      honk: this.honk, pickup: this.pickup,
     };
     const fn = table[name];
     if (fn) fn.call(this);
   }
 
-  // A looping engine note whose pitch follows the car's speed.
-  engine(on, speedRatio, dt) {
+  // A looping engine note whose pitch follows the car's speed. Two detuned
+  // saws through one lowpass give it a little grit without any samples.
+  engine(on, speedRatio) {
     if (!this.ctx) return;
     if (on && !this.engineOsc) {
       this.engineOsc = this.ctx.createOscillator();
+      this.engineOsc2 = this.ctx.createOscillator();
       this.engineGain = this.ctx.createGain();
       this.engineOsc.type = 'sawtooth';
+      this.engineOsc2.type = 'square';
       this.engineGain.gain.value = 0.0;
       const filter = this.ctx.createBiquadFilter();
       filter.type = 'lowpass';
       filter.frequency.value = 420;
-      this.engineOsc.connect(filter).connect(this.engineGain).connect(this.master);
+      this.engineOsc.connect(filter);
+      this.engineOsc2.connect(filter);
+      filter.connect(this.engineGain).connect(this.master);
       this.engineOsc.start();
+      this.engineOsc2.start();
     }
     if (this.engineOsc) {
       const target = on ? 0.05 + speedRatio * 0.05 : 0;
       this.engineGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
-      this.engineOsc.frequency.setTargetAtTime(55 + speedRatio * 165, this.ctx.currentTime, 0.06);
+      const base = 55 + speedRatio * 165;
+      this.engineOsc.frequency.setTargetAtTime(base, this.ctx.currentTime, 0.06);
+      this.engineOsc2.frequency.setTargetAtTime(base * 0.5 + 2, this.ctx.currentTime, 0.06);
       if (!on && this.engineGain.gain.value < 0.004) {
         this.engineOsc.stop();
+        this.engineOsc2.stop();
         this.engineOsc = null;
+        this.engineOsc2 = null;
         this.engineGain = null;
       }
     }
   }
 
   // A two-tone police siren that swells while officers are close.
-  siren(level, dt) {
+  siren(level) {
     if (!this.ctx) return;
     if (level > 0.02 && !this.sirenOsc) {
       this.sirenOsc = this.ctx.createOscillator();
@@ -144,7 +160,8 @@ export class SoundBank {
     }
   }
 
-  // A slow neon-noir pad: minor chords breathing under the city.
+  // A slow neon-noir pad with a walking bass note: minor chords breathing
+  // under the city, one soft pulse per bar underneath them.
   music(dt, active) {
     if (!this.ctx || !active) return;
     this.musicTimer -= dt;
@@ -154,13 +171,19 @@ export class SoundBank {
       [110.0, 164.8, 261.6],   // Am
       [87.3, 130.8, 220.0],    // F
       [98.0, 146.8, 246.9],    // G
+      [82.4, 123.5, 196.0],    // Em
       [110.0, 164.8, 220.0],   // Am (open)
+      [104.6, 156.8, 261.6],   // C colour
     ];
+    const bass = [55.0, 43.7, 49.0, 41.2, 55.0, 52.3];
     const chord = chords[this.chordStep % chords.length];
+    const root = bass[this.chordStep % bass.length];
     this.chordStep++;
     for (const f of chord) {
       this.tone(f, 3.4, 'sine', 0.045);
       this.tone(f * 2, 3.4, 'triangle', 0.014);
     }
+    this.tone(root, 1.6, 'sine', 0.07);
+    this.tone(root, 1.2, 'sine', 0.055, null, 1.8);
   }
 }

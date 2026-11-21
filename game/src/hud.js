@@ -1,16 +1,19 @@
 // hud.js — everything drawn over the world: health and money, the wanted
-// stars, the objective line, banners and phone-talk subtitles, the bust
-// meter, the speedometer, and the minimap with its blips.
+// stars, the objective line with its distance readout, banners and
+// phone-talk subtitles, the bust meter, the speedometer, the stamina
+// sliver, and the minimap with its blips.
 
 import { PLAYER_MAX_HEALTH } from './config.js';
-import { clamp } from './utils.js';
-import { city, worldToMinimap } from './city.js';
+import { clamp, dist } from './utils.js';
+import { city, worldToMinimap, districtNameAt } from './city.js';
 import { objectiveText, objectiveTarget } from './missions.js';
 
 export const hud = {
   banners: [],   // {title, sub, until}
   talks: [],     // {text, until}
   prompt: '',
+  toast: '',     // short-lived hint line (district names, roadblocks)
+  toastUntil: 0,
 };
 
 export function showBanner(title, sub, now, seconds = 3.4) {
@@ -23,11 +26,18 @@ export function showTalk(text, now) {
   if (hud.talks.length > 2) hud.talks.shift();
 }
 
+export function showToast(text, now, seconds = 2.6) {
+  hud.toast = text;
+  hud.toastUntil = now + seconds * 1000;
+}
+
 function panel(ctx, x, y, w, h) {
   ctx.fillStyle = 'rgba(10,12,22,0.62)';
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, 9);
   ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+  ctx.stroke();
 }
 
 export function drawHUD(ctx, game, now) {
@@ -35,19 +45,24 @@ export function drawHUD(ctx, game, now) {
   hud.banners = hud.banners.filter(b => b.until > now);
   hud.talks = hud.talks.filter(t => t.until > now);
 
-  // Top-left: cash and health.
-  panel(ctx, 16, 14, 208, 58);
+  // Top-left: cash, health, stamina and the clock.
+  panel(ctx, 16, 14, 216, 72);
   ctx.fillStyle = '#7be495';
   ctx.font = 'bold 21px "Trebuchet MS", sans-serif';
   ctx.textAlign = 'left';
   ctx.fillText('$' + player.money.toLocaleString('en-US'), 28, 40);
   ctx.fillStyle = 'rgba(255,255,255,0.25)';
-  ctx.fillRect(28, 50, 180, 9);
+  ctx.fillRect(28, 50, 188, 9);
   ctx.fillStyle = player.health > 30 ? '#e34f6d' : '#ff2e2e';
-  ctx.fillRect(28, 50, 180 * clamp(player.health / PLAYER_MAX_HEALTH, 0, 1), 9);
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.fillRect(28, 50, 188 * clamp(player.health / PLAYER_MAX_HEALTH, 0, 1), 9);
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.fillRect(28, 63, 188, 4);
+  ctx.fillStyle = '#5fd0c9';
+  ctx.fillRect(28, 63, 188 * clamp(player.stamina ?? 1, 0, 1), 4);
+  ctx.fillStyle = 'rgba(255,255,255,0.78)';
   ctx.font = '11px "Trebuchet MS", sans-serif';
-  ctx.fillText(clockText + ' · Palmera', 132, 40);
+  ctx.textAlign = 'right';
+  ctx.fillText(clockText + ' · ' + districtNameAt(player.x, player.y), 204, 40);
 
   // Top-right: wanted stars and the weapon in hand.
   const stars = police.stars;
@@ -61,8 +76,13 @@ export function drawHUD(ctx, game, now) {
     }
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
     ctx.fillRect(ctx.canvas.width - 178, 54, 144, 4);
-    ctx.fillStyle = '#ffd23d';
-    ctx.fillRect(ctx.canvas.width - 178, 54, 144 * clamp((police.heat % 34) / 34, 0, 1), 4);
+    ctx.fillStyle = police.seen ? '#ff5252' : '#ffd23d';
+    ctx.fillRect(ctx.canvas.width - 178, 54, 144 * clamp((police.heat % 34) / 34 || (stars > 0 ? 1 : 0), 0, 1), 4);
+    if (police.seen) {
+      ctx.fillStyle = '#ff8a8a';
+      ctx.font = 'bold 9px "Trebuchet MS", sans-serif';
+      ctx.fillText('IN SIGHT', ctx.canvas.width - 106, 68);
+    }
   }
   ctx.fillStyle = 'rgba(10,12,22,0.62)';
   ctx.beginPath(); ctx.roundRect(ctx.canvas.width - 196, 80, 180, 26, 8); ctx.fill();
@@ -71,15 +91,31 @@ export function drawHUD(ctx, game, now) {
   ctx.textAlign = 'center';
   ctx.fillText(player.mode === 'car' ? 'DRIVING — F to get out' : (player.weapon === 'pistol' ? 'PISTOL — click to fire' : 'FISTS — click to punch'), ctx.canvas.width - 106, 97);
 
-  // Objective line, top centre.
+  // Objective line, top centre, with a live distance readout.
   const obj = objectiveText();
   if (obj) {
+    const target = objectiveTarget();
+    let label = obj;
+    if (target && player.mode !== 'car' || target) {
+      const d = Math.round(dist(player.x, player.y, target.x, target.y) / 10);
+      if (d > 4) label = obj + '  ·  ' + d + 'm';
+    }
     ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
-    const w = Math.min(560, ctx.measureText(obj).width + 34);
+    const w = Math.min(620, ctx.measureText(label).width + 34);
     panel(ctx, ctx.canvas.width / 2 - w / 2, 14, w, 32);
     ctx.fillStyle = '#ffd98a';
     ctx.textAlign = 'center';
-    ctx.fillText(obj, ctx.canvas.width / 2, 36);
+    ctx.fillText(label, ctx.canvas.width / 2, 36);
+  }
+
+  // Toast line under the objective (district changes, warnings).
+  if (hud.toast && hud.toastUntil > now) {
+    ctx.font = 'bold 14px "Trebuchet MS", sans-serif';
+    const w = ctx.measureText(hud.toast).width + 28;
+    panel(ctx, ctx.canvas.width / 2 - w / 2, 52, w, 26);
+    ctx.fillStyle = '#9be8ff';
+    ctx.textAlign = 'center';
+    ctx.fillText(hud.toast, ctx.canvas.width / 2, 70);
   }
 
   // Banners in the middle distance.
@@ -116,7 +152,7 @@ export function drawHUD(ctx, game, now) {
     panel(ctx, ctx.canvas.width / 2 - w / 2, ctx.canvas.height - 84, w, 30);
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
-    ctx.fillText(hud.prompt, ctx.canvas.width / 2, ctx.canvas.height - 63);
+    ctx.fillText(hud.prompt, ctx.canvas.height / 2, ctx.canvas.height - 63);
   }
 
   // Bust meter while the net closes in.
@@ -171,6 +207,11 @@ function drawMinimap(ctx, game, now) {
   ctx.restore();
   ctx.strokeStyle = 'rgba(255,255,255,0.25)';
   ctx.beginPath(); ctx.roundRect(x0, y0, MW, MH, 10); ctx.stroke();
+  // A compass tick so north is never a guess.
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.font = 'bold 10px "Trebuchet MS", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('N', x0 + MW - 12, y0 + 14);
 }
 
 function drawSpeedo(ctx, car) {
@@ -187,4 +228,7 @@ function drawSpeedo(ctx, car) {
   ctx.fillRect(30, ctx.canvas.height - 34, 140, 7);
   ctx.fillStyle = car.hp > 40 ? '#7be495' : '#ff5252';
   ctx.fillRect(30, ctx.canvas.height - 34, 140 * clamp(car.hp / 100, 0, 1), 7);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.font = '10px "Trebuchet MS", sans-serif';
+  ctx.fillText(car.type.toUpperCase() + (car.isAzure ? ' GT' : ''), 30, ctx.canvas.height - 58);
 }

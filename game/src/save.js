@@ -6,7 +6,7 @@ import { SAVE_KEY } from './config.js';
 
 export function saveGame(data) {
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify({ version: 1, ...data }));
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ version: 1, savedAt: Date.now(), ...data }));
     return true;
   } catch (err) {
     return false; // storage can be unavailable (private mode); play on.
@@ -26,4 +26,8 @@ export function loadGame() {
 
 export function wipeSave() {
   try { localStorage.removeItem(SAVE_KEY); } catch (err) { /* nothing to wipe */ }
+}
+
+export function hasSave() {
+  return loadGame() !== null;
 }

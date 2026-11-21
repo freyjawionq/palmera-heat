@@ -19,14 +19,18 @@ export const CITY_NAME = 'Palmera';
 export const HERO_NAME = 'Rafe Costa';
 export const BOSS_NAME = 'Marisol Vega';
 
+// District palettes: roofs by day, a neon accent that wakes up after dark.
 export const DISTRICTS = {
-  downtown: { name: 'Downtown', roof: ['#3d4a6b', '#46538a', '#39466e', '#4d5a94'], wall: '#2b3350' },
-  neon:     { name: 'Neon Mile', roof: ['#5a3d6e', '#6e3d5f', '#4a3d7a', '#63386b'], wall: '#372a4d' },
-  oldtown:  { name: 'Old Town', roof: ['#8a5a3d', '#96684a', '#7d5136', '#a06a42'], wall: '#5f4128' },
-  marina:   { name: 'Marina', roof: ['#3d6e6a', '#477a72', '#38665f', '#4d857c'], wall: '#2a4d47' },
-  airport:  { name: 'Airport Flats', roof: ['#6b6b72', '#75757e', '#62626b', '#82828c'], wall: '#47474f' },
-  beach:    { name: 'Palmera Beach', roof: ['#c2a878', '#cbb183', '#b89e6e', '#d2ba8c'], wall: '#8a744e' },
+  downtown: { name: 'Downtown', roof: ['#3d4a6b', '#46538a', '#39466e', '#4d5a94', '#54639e'], wall: '#2b3350', neon: '#7fd4ff' },
+  neon:     { name: 'Neon Mile', roof: ['#5a3d6e', '#6e3d5f', '#4a3d7a', '#63386b', '#7a2f5e'], wall: '#372a4d', neon: '#ff5e8a' },
+  oldtown:  { name: 'Old Town', roof: ['#8a5a3d', '#96684a', '#7d5136', '#a06a42', '#8f6238'], wall: '#5f4128', neon: '#ffb35c' },
+  marina:   { name: 'Marina', roof: ['#3d6e6a', '#477a72', '#38665f', '#4d857c', '#3f7d78'], wall: '#2a4d47', neon: '#5fe8c9' },
+  airport:  { name: 'Airport Flats', roof: ['#6b6b72', '#75757e', '#62626b', '#82828c', '#6e7076'], wall: '#47474f', neon: '#e8e8f2' },
+  beach:    { name: 'Palmera Beach', roof: ['#c2a878', '#cbb183', '#b89e6e', '#d2ba8c', '#c9ab7d'], wall: '#8a744e', neon: '#ffd98a' },
 };
+
+// The neon signs that light the Mile and the marina after dark.
+export const NEON_SIGNS = ['PALMERA', 'AZURE', 'CORAL', 'NOCHE', 'VELVET', 'MARINA', 'CASINO', 'SOLANA', 'HAVANA', 'ORO'];
 
 // Player and world balance.
 export const PLAYER_SPEED = 148;        // px/s on foot
@@ -54,10 +58,10 @@ export const HEAT_DECAY_SEEN = 0.35;   // heat per second while police watch
 export const CONTROLS = [
   ['W A S D / Arrows', 'Move / drive'],
   ['Shift', 'Sprint / boost'],
-  ['E', 'Enter or leave a car'],
+  ['E / F', 'Enter or leave a car, talk'],
   ['Mouse', 'Aim'],
   ['Click / Space', 'Punch or fire'],
-  ['F', 'Interact / talk'],
+  ['Tab', 'Fists / pistol'],
   ['M', 'Toggle sound'],
   ['P / Esc', 'Pause'],
   ['Enter', 'Confirm'],
